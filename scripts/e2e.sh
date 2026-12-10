@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# End-to-end shell pipeline checks against a compiled adr-instructions binary.
+#
+# Usage: scripts/e2e.sh path/to/adr-instructions
+# Requires: bash, jq, cmp, git is not required.
+set -euo pipefail
+
+bin="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+here="$(cd "$(dirname "$0")/.." && pwd)"
+fixture="$here/testdata/0001.md"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+expect_code() {
+  local want="$1"; shift
+  set +e
+  "$@" >/dev/null 2>&1
+  local got=$?
+  set -e
+  [ "$got" -eq "$want" ] || fail "'$*' exited $got, want $want"
+}
+
+cd "$work"
+
+"$bin" --version >/dev/null && "$bin" --help >/dev/null && pass "help and version"
+
+"$bin" extract "$fixture" > from-file.md 2> from-file.err
+grep -q '^### Use PostgreSQL$' from-file.md || fail "file extraction"
+[ ! -s from-file.err ] || fail "file extraction wrote to stderr"
+pass "file extraction"
+
+cat "$fixture" | "$bin" extract - > from-stdin.md
+"$bin" extract - < "$fixture" > from-redirect.md
+cmp -s from-stdin.md from-redirect.md || fail "pipe and redirect differ"
+sed 's#^Source: .*##' from-file.md > a && sed 's#^Source: .*##' from-stdin.md > b
+cmp -s a b || fail "file and stdin projections differ"
+pass "stdin extraction"
+
+cat "$fixture" | "$bin" extract - --format json | jq -e . >/dev/null || fail "JSON pipeline"
+[ "$(cat "$fixture" | "$bin" extract - --format json | jq -r '.decision')" = "Chosen option: PostgreSQL." ] || fail "jq .decision"
+pass "JSON pipeline"
+
+"$bin" extract "$fixture" --root "$here" --format json > j1
+cat "$fixture" | "$bin" extract - --root "$here" --source-name testdata/0001.md --format json > j2
+cmp -s j1 j2 || fail "source equivalence"
+pass "source equivalence"
+
+mkdir -p repo/docs/decisions
+cp "$fixture" repo/docs/decisions/0001-use-postgresql.md
+printf -- '---\nstatus: draft\n---\n# Draft\n\n## Decision Outcome\n\nx\n' > repo/docs/decisions/0002-draft.md
+cd repo
+
+"$bin" generate --output - > ../architecture.md 2> ../gen.err
+[ -z "$(ls -A | grep -v '^docs$')" ] || fail "stdout generation created files"
+grep -q 'adr-instructions:start' ../architecture.md && fail "markers in stdout generation"
+grep -q 'unknown-status' ../gen.err || fail "warning not on stderr"
+grep -q 'unknown-status' ../architecture.md && fail "warning on stdout"
+"$bin" generate --output - --format json | jq -e '.decisions | length == 1' >/dev/null || fail "JSON collection"
+pass "stdout generation"
+
+cat "$fixture" | "$bin" generate --source - --output - | grep -q '^Source: `stdin`$' || fail "stdin generation"
+pass "stdin generation"
+
+"$bin" generate --dry-run --target agents-md 2>/dev/null | grep -q 'AGENTS.md: would create' || fail "dry run report"
+[ ! -e AGENTS.md ] || fail "dry run created a file"
+pass "dry run"
+
+expect_code 2 "$bin" check --target agents-md
+"$bin" generate --target agents-md --target claude-code 2>/dev/null
+[ -f AGENTS.md ] && [ -f CLAUDE.md ] || fail "targets not generated"
+expect_code 0 "$bin" check --target agents-md --target claude-code
+before="$(ls -l --time-style=full-iso AGENTS.md CLAUDE.md 2>/dev/null || ls -lT AGENTS.md CLAUDE.md)"
+sleep 1
+"$bin" generate --target agents-md --target claude-code 2>/dev/null
+after="$(ls -l --time-style=full-iso AGENTS.md CLAUDE.md 2>/dev/null || ls -lT AGENTS.md CLAUDE.md)"
+[ "$before" = "$after" ] || fail "unchanged files rewritten"
+pass "generation, idempotence and check"
+
+sed -i.bak 's/Chosen option: PostgreSQL./Chosen option: SQLite./' docs/decisions/0001-use-postgresql.md && rm -f docs/decisions/*.bak
+expect_code 2 "$bin" check --target agents-md
+pass "drift detection"
+
+printf '# Broken\n' > docs/decisions/0003-broken.md
+expect_code 1 "$bin" generate --output -
+[ -z "$("$bin" generate --output - 2>/dev/null || true)" ] || fail "partial output on validation failure"
+expect_code 1 "$bin" validate
+pass "validation failure"
+
+# A closed downstream pipe must not produce a panic or stack trace.
+rm docs/decisions/0003-broken.md
+"$bin" generate --output - 2>../pipe.err | head -c 1 >/dev/null || true
+grep -q 'goroutine' ../pipe.err && fail "stack trace on closed pipe"
+pass "closed pipe"
+
+echo "All end-to-end checks passed."

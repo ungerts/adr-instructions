@@ -1,0 +1,696 @@
+# adr-instructions
+
+`adr-instructions` is a command-line tool that turns Markdown Architecture
+Decision Records ([MADR](https://adr.github.io/madr/)) into concise,
+deterministic architecture instructions for AI coding agents.
+
+> Architecture Decision Records are the single source of truth for
+> architectural decisions. Agent instructions are deterministic projections of
+> those decisions.
+
+It maintains repository-level instruction files (`AGENTS.md`, `CLAUDE.md`,
+`.github/copilot-instructions.md`) and also provides architecture context on
+demand through standard streams:
+
+```sh
+cat docs/decisions/0001.md | adr-instructions extract -
+adr-instructions generate --output -
+adr-instructions extract docs/decisions/0001.md --format json | jq '.decision'
+```
+
+Generated instructions give agents architectural **context**. They are not
+mechanical enforcement and not a security boundary. Keep enforcing
+architectural constraints with tests, static analysis and architecture
+verification tools.
+
+## Contents
+
+- [Relationship to the Maven plugin](#relationship-to-the-maven-plugin)
+- [Design principles](#design-principles)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Commands](#commands)
+- [Supported MADR format](#supported-madr-format)
+- [Status handling](#status-handling)
+- [Validation and diagnostics](#validation-and-diagnostics)
+- [Generated Markdown](#generated-markdown)
+- [JSON output](#json-output)
+- [Targets](#targets)
+- [Managed sections](#managed-sections)
+- [Standard streams](#standard-streams)
+- [Configuration](#configuration)
+- [Exit codes](#exit-codes)
+- [CI/CD integration](#cicd-integration)
+- [Security and filesystem behaviour](#security-and-filesystem-behaviour)
+- [Determinism guarantees](#determinism-guarantees)
+- [Compatibility with the Maven plugin](#compatibility-with-the-maven-plugin)
+- [Known limitations](#known-limitations)
+- [Development](#development)
+- [License](#license)
+
+## Relationship to the Maven plugin
+
+This tool is a standalone, build-system-independent counterpart of
+[adr-instructions-maven-plugin](https://github.com/ungerts/adr-instructions-maven-plugin).
+It follows the plugin's domain behaviour: section selection, status
+classification, validation codes, managed-section markers, targets and line
+thresholds. Differences are listed in
+[Compatibility with the Maven plugin](#compatibility-with-the-maven-plugin).
+
+## Design principles
+
+- Deterministic, reproducible output: identical input bytes, source metadata
+  and configuration produce identical output.
+- Structural projection only. Selected MADR sections are copied verbatim. There
+  is no summarisation, paraphrasing, translation or inference.
+- Offline: no network access, no telemetry, no language model, no API calls.
+- First-class Unix pipelines: results go to stdout and diagnostics to stderr.
+  `-` means standard input.
+- Source ADRs are never modified. Manually maintained instructions are never
+  silently overwritten.
+
+## Installation
+
+With Go 1.26 or newer:
+
+```sh
+go install github.com/ungerts/adr-instructions/cmd/adr-instructions@latest
+```
+
+The entry point lives in `cmd/adr-instructions`, so a bare `go install .` at
+the repository root does not build the CLI. From a clone, use:
+
+```sh
+go install ./cmd/adr-instructions
+# or
+go build -o adr-instructions ./cmd/adr-instructions
+```
+
+Release archives for Linux, macOS and Windows (amd64 and arm64) are built with
+GoReleaser when a `v*` tag is pushed.
+
+## Quick start
+
+```sh
+# Inspect what an agent will see for one decision
+adr-instructions extract docs/decisions/0001-use-postgresql.md
+
+# Validate all ADRs in docs/decisions
+adr-instructions validate --fail-on-warnings
+
+# Preview changes, then write AGENTS.md and CLAUDE.md
+adr-instructions generate --target agents-md --target claude-code --dry-run
+adr-instructions generate --target agents-md --target claude-code
+
+# In CI: fail when instruction files are out of date
+adr-instructions check --target agents-md --target claude-code
+```
+
+## Commands
+
+| Command | Reads | Writes stdout | Modifies files |
+|---|---|---|---|
+| `extract <file\|->` | one ADR file or stdin | projection (Markdown or JSON) | never |
+| `validate [file\|-]` | ADR directory, one file, or stdin | nothing (diagnostics on stderr) | never |
+| `generate` | ADR directory or stdin (`--source -`) | dry-run report only | instruction files (not with `--dry-run` or `--output -`) |
+| `generate --output -` | ADR directory or stdin | canonical instructions (Markdown or JSON) | never |
+| `check` | ADR directory and instruction files | nothing (report on stderr) | never |
+
+How they differ:
+
+- **`extract`** projects one document. It is read-only, prints to stdout and
+  applies status filtering. An excluded ADR gives empty output (Markdown) or
+  `null` (JSON) with exit code 0.
+- **`generate`** writes the configured instruction files. It replaces only the
+  managed section and skips files whose content would not change.
+- **`generate --output -`** prints the canonical instruction body (or a JSON
+  collection) to stdout. It does not read, create or modify any file other than
+  the ADRs it reads. It emits no markers or target headers and ignores
+  configured targets. `--target`, `--dry-run`, `--write-mode`,
+  `--initialize-managed-section` and `--overwrite-existing-file` are rejected
+  in this mode.
+- **`generate --dry-run`** runs the full file pipeline. That includes reading
+  and validating existing instruction files and their managed sections. It then
+  prints `would create`, `would update` or `unchanged` for each target to
+  stdout and modifies nothing.
+- **`check`** compares the expected managed content with the instruction files
+  and exits 2 on drift.
+- **`validate`** reports diagnostics for source ADRs only. It never looks at
+  instruction files.
+
+`--help` on every command lists its flags and examples. Shell completion
+scripts are available with `adr-instructions completion <shell>`.
+
+### Examples
+
+```sh
+# Single ADR extraction
+adr-instructions extract docs/decisions/0001.md
+
+# Extraction from stdin
+cat docs/decisions/0001.md | adr-instructions extract -
+
+# Extraction from Git history
+git show HEAD:docs/decisions/0001.md \
+  | adr-instructions extract -
+
+# JSON processing
+adr-instructions extract docs/decisions/0001.md \
+  --format json \
+  | jq '.decision'
+
+# Source metadata for stdin
+cat docs/decisions/0001.md \
+  | adr-instructions extract - \
+      --source-name docs/decisions/0001.md
+
+# Generate canonical architecture context
+adr-instructions generate --output -
+
+# Save canonical architecture context
+adr-instructions generate --output - > architecture.md
+
+# Canonical context as JSON
+adr-instructions generate --output - --format json | jq '.decisions[].title'
+
+# Canonical context for a single ADR from stdin
+cat docs/decisions/0001.md | adr-instructions generate --source - --output -
+
+# Generate instructions for coding agents
+adr-instructions generate \
+  --target agents-md \
+  --target claude-code
+
+# Custom output path for one target
+adr-instructions generate --target agents-md --output docs/AGENTS.md
+
+# Validate architecture documentation
+adr-instructions validate --fail-on-warnings
+
+# Check instruction drift in CI
+adr-instructions check
+
+# Preview changes
+adr-instructions generate --dry-run
+```
+
+## Supported MADR format
+
+MADR 4.x documents with optional YAML frontmatter:
+
+```markdown
+---
+status: accepted
+date: 2026-01-01
+decision-makers: Architecture Team
+---
+
+# Use PostgreSQL
+
+## Context and Problem Statement
+...
+
+## Decision Outcome
+
+Chosen option: PostgreSQL.
+
+### Consequences
+
+- Database migrations must be version controlled.
+
+### Confirmation
+
+Database integration tests verify persistence behavior.
+
+## Pros and Cons of the Options
+...
+```
+
+Extracted information:
+
+| Field | Source |
+|---|---|
+| Title | first H1 heading (its inline Markdown kept as written) |
+| Status | `status` key of the YAML frontmatter |
+| Decision | text of `## Decision Outcome` up to its first heading of level 1–3 |
+| Consequences | `### Consequences` inside Decision Outcome |
+| Confirmation | `### Confirmation` inside Decision Outcome |
+| Source | repository-relative path, or `--source-name` / `stdin` for standard input |
+
+Everything else is ignored: Context and Problem Statement, Decision Drivers,
+Considered Options, Pros and Cons, More Information, unknown sections, and
+unknown `###` subsections of Decision Outcome.
+
+Parsing rules:
+
+- Headings are found with a CommonMark parser (Goldmark). Only top-level
+  headings are section boundaries. Headings inside fenced or indented code
+  blocks, block quotes, lists and HTML blocks or comments are content. ATX and
+  setext headings are both supported.
+- Section names match case-insensitively after trimming and collapsing
+  whitespace. Inline markup is ignored for matching, so `### *Consequences*`
+  matches.
+- A section ends at the next heading of the same or a higher level. Headings of
+  level 4–6 inside a selected section are kept as nested content.
+- Content is sliced from the source document by line range, never re-rendered.
+  Lists, code fences, tables, links, images, HTML comments and indentation are
+  preserved. The only normalisation is: a leading UTF-8 BOM is removed, CRLF and
+  CR become LF, and blank lines at the start and end of a section are removed.
+- Relative links are copied unchanged. They are not rewritten for the location
+  of the generated file, so a link such as `../diagrams/x.png` may not resolve
+  from `AGENTS.md`.
+- Frontmatter starts only when the first line is `---` and ends at the next `---`
+  or `...` line. It is parsed as YAML. Extra properties are ignored.
+
+## Status handling
+
+The status is read only from the frontmatter `status` key (case-insensitive key
+match). It is never inferred from the title, file name or prose.
+
+Classification: the value is trimmed and lower-cased, and its first word
+(delimited by whitespace or `,;:()`) is compared with the MADR keywords.
+`superseded by ADR-0009` is *superseded*. `accepted-ish` or `not accepted`
+are unrecognised. `supersede` is accepted as a synonym.
+
+| Status | Default behaviour |
+|---|---|
+| `accepted` | included |
+| missing or empty | included, `no-status` info |
+| `proposed`, `rejected`, `deprecated`, `superseded` | excluded |
+| anything else | excluded, `unknown-status` warning |
+
+- `--accepted-status` / `acceptedStatuses` replaces the list of accepted
+  statuses. Each entry is compared, case-insensitively, with the full status
+  value (for example `approved`) and with the status class (for example
+  `superseded`). An included unrecognised status is reported as `custom-status`
+  info.
+- `--include-non-accepted` / `includeNonAccepted` includes every ADR. A
+  `Status:` line is then shown for every decision, and a note says that
+  non-accepted decisions are not in force.
+- Whatever the options, any included ADR whose status is present and not
+  `accepted` gets a visible `Status:` line. A proposed, rejected, deprecated or
+  superseded decision never appears as an accepted one.
+
+## Validation and diagnostics
+
+Diagnostics go to stderr, one per entry:
+
+```text
+<severity>: <source>[:<line>]: <message> [<code>]
+```
+
+| Code | Severity | Meaning |
+|---|---|---|
+| `invalid-utf8` | error | document is not valid UTF-8 |
+| `malformed-frontmatter` | error | unclosed frontmatter, invalid YAML, a non-mapping document, a non-scalar or duplicated `status` |
+| `missing-h1` | error | no H1 title (also for empty input) |
+| `empty-h1` | error | H1 without text |
+| `missing-decision-outcome` | error | no `## Decision Outcome` |
+| `duplicate-decision-outcome` | error | more than one `## Decision Outcome` (ambiguous) |
+| `duplicate-subsection` | error | more than one `### Consequences` or `### Confirmation` in Decision Outcome |
+| `managed-marker-in-content` | error | selected content contains a managed-section marker |
+| `empty-decision-outcome` | warning | included ADR whose Decision Outcome, Consequences and Confirmation are all empty |
+| `unknown-status` | warning | unrecognised status, excluded |
+| `duplicate-identifier` | warning | several files share the leading digits of their file name |
+| `duplicate-title` | warning | several ADRs share a title (case-insensitive) |
+| `line-threshold-exceeded` | warning | generated content exceeds a target's line threshold (`generate`, `check`) |
+| `no-status` | info | included ADR without status |
+| `custom-status` | info | unrecognised status included through `acceptedStatuses` |
+| `status-excluded` | info | `extract` only: the ADR is excluded by its status |
+| `overlapping-copilot-instructions` | info | `github-copilot` and `agents-md` are both configured (`generate`, `check`) |
+| `no-adrs-found` | info | no ADR matched and `--allow-empty` is set |
+| `symlink-skipped`, `special-file-skipped` | info | a matching path was not a regular file |
+
+Rules:
+
+- Every document is checked and every diagnostic is reported. Processing does
+  not stop at the first invalid ADR. Diagnostics appear in discovery order, with
+  collection-level diagnostics last.
+- Structural errors in excluded ADRs still fail the run. Duplicate checks
+  include excluded ADRs, as in the reference plugin.
+- Errors prevent output. With `--fail-on-warnings`, warnings do too. In both
+  cases nothing is written to stdout and no file is modified.
+- Target-dependent diagnostics (`line-threshold-exceeded`,
+  `overlapping-copilot-instructions`) are only reported by `generate` (file
+  mode) and `check`.
+- No ADR files found is an error unless `--allow-empty` is set. A missing
+  source directory is always an error.
+
+## Generated Markdown
+
+```markdown
+## Architecture Decisions
+
+Follow the accepted architecture decisions below when modifying this repository.
+
+Do not silently introduce an implementation that contradicts an accepted
+architecture decision.
+
+If a task requires changing an architecture decision, update the corresponding
+ADR instead of editing these generated instructions. The ADR files are the
+source of truth.
+
+### Use PostgreSQL
+
+Source: `docs/decisions/0001-use-postgresql.md`
+
+#### Decision
+
+Chosen option: PostgreSQL.
+
+#### Consequences
+
+- Database migrations must be version controlled.
+
+#### Confirmation
+
+Database integration tests verify persistence behavior.
+
+---
+
+### Next decision
+...
+```
+
+- ADRs are ordered by their path relative to the source directory. Empty
+  sections are omitted. Decisions are separated by `---`.
+- The source and status are rendered as inline code spans with a fence longer
+  than any backtick run inside, so Markdown-sensitive file names are safe.
+- Selected content is inserted verbatim. Heading levels inside it are not
+  shifted, so a `####` heading in a decision appears at the same level as the
+  generated `#### Decision` heading.
+- If no ADR is included, the body says so in one line.
+- The body is identical for every target and for `generate --output -`. Only
+  the file wrapper differs.
+
+## JSON output
+
+`extract --format json` prints one object, or `null` for an excluded ADR:
+
+```json
+{
+  "title": "Use PostgreSQL",
+  "status": "accepted",
+  "source": "docs/decisions/0001.md",
+  "decision": "Chosen option: PostgreSQL.",
+  "consequences": "- Database migrations must be version controlled.",
+  "confirmation": "Database integration tests verify persistence behavior."
+}
+```
+
+`generate --output - --format json` prints the selected ADRs in order:
+
+```json
+{ "decisions": [ { "title": "...", "status": "...", ... } ] }
+```
+
+- All six fields are always present. A missing status or section is `""`. An
+  empty collection is `{"decisions": []}`.
+- `status` is the original frontmatter value. Section values are the same
+  Markdown as in the Markdown output.
+- The output is indented with two spaces, ends with a newline and is valid
+  UTF-8. HTML characters are not escaped. It contains no diagnostics,
+  timestamps or absolute paths.
+- Compatibility: fields may be added in the future. Existing fields will not be
+  renamed or change meaning within a major version.
+
+## Targets
+
+| Target | Default file | Line warning |
+|---|---|---|
+| `github-copilot` (default) | `.github/copilot-instructions.md` | above 1000 lines |
+| `claude-code` | `CLAUDE.md` | above 200 lines |
+| `agents-md` | `AGENTS.md` | none |
+
+- `--target` is repeatable. Duplicates are removed and order is kept. Discovery,
+  parsing, validation and rendering run once per invocation.
+- `--output <path>` overrides the file of a single target. It is rejected with
+  several targets.
+- Line counts are the lines of generated content the tool owns: the managed
+  block including its markers, or the whole file in `replace-file` mode.
+  Manually maintained content is not counted. Exceeding a threshold only warns;
+  nothing is truncated.
+
+## Managed sections
+
+In the default `managed-section` write mode, the tool owns only this block:
+
+```markdown
+<!-- adr-instructions:start -->
+<!-- Generated by adr-instructions. Do not edit manually. -->
+
+## Architecture Decisions
+...
+<!-- adr-instructions:end -->
+```
+
+| Existing file | Behaviour |
+|---|---|
+| does not exist | created (parent directories too) |
+| one valid managed section | the marker lines and the lines between them are replaced; every byte outside is preserved |
+| no markers, but generated by this tool or the Maven plugin as a whole file (generated marker present) | migrated: replaced by a managed section |
+| no markers, manually maintained (including an existing empty file) | **refused**, unless `--initialize-managed-section` (append a section after the content) or `--overwrite-existing-file` (replace the file) |
+| unmatched, reversed, duplicated markers, or a marker sharing a line with other text | refused as malformed (also with the options above) |
+
+- Markers are recognised on lines of their own, with surrounding spaces or tabs
+  allowed.
+- Generated lines use the file's newline convention: CRLF if the file contains
+  any CRLF, otherwise LF.
+- Every target is validated (read, markers checked, new content computed) before
+  any file is written. A problem in one target leaves all targets unmodified.
+- Files whose content would not change are not rewritten.
+- Each file is replaced atomically: a temporary file in the same directory is
+  renamed over the target. Existing permissions are preserved where the
+  platform supports it. The file is re-read just before writing, and a
+  concurrent modification aborts the write.
+- There is no multi-file transaction. If an unexpected I/O error occurs after
+  some files were written, the error names the files already written.
+
+`--write-mode replace-file` lets the tool own the whole file (generated marker
+and body, no start/end markers). An existing file without a generated marker is
+protected unless `--overwrite-existing-file` is given.
+
+## Standard streams
+
+- `-` means standard input only where documented: the file argument of
+  `extract` and `validate`, and `--source -` of `generate` and `validate`.
+  `--output -` means standard output. Standard input is never read implicitly.
+  `extract` with no argument is a usage error and does not block.
+- One stdin stream is one MADR document, read until EOF. Concatenated
+  documents are not split. No temporary files are created.
+- `--source-name` sets the source identifier for stdin (default `stdin`). It
+  is metadata only and never used to access the filesystem. It must be
+  non-empty, without surrounding whitespace or control characters, and is
+  rejected when the input is not stdin.
+- stdout carries only command results. Diagnostics, warnings, status lines and
+  errors go to stderr. No ANSI escape sequences, banners or progress output are
+  written.
+- Results are computed completely (parse, validate, render) before the first
+  byte is written, so invalid input never produces partial output.
+- The whole input is buffered in memory, because the Markdown parser needs the
+  complete document. Documents larger than 16 MiB are rejected, never
+  truncated.
+- Write errors on stdout are reported and give exit code 1. On Unix, writing to
+  a closed pipe usually ends the process with `SIGPIPE` (shell status 141), the
+  conventional behaviour of command-line tools. On Windows, the write error is
+  reported and the exit code is 1.
+
+Shell redirection such as `> architecture.md` creates or truncates the
+destination **before** the tool runs. Do not redirect output onto one of the
+ADRs being read.
+
+## Configuration
+
+Repository-level commands read an optional `.adr-instructions.yaml` from the
+repository root (`--root`, default: the current directory). Use `--config` to
+choose another file. An explicitly named file must exist.
+
+```yaml
+source: docs/decisions
+
+targets:
+  - agents-md
+  - claude-code
+
+acceptedStatuses:
+  - accepted
+
+include:
+  - "**/*.md"
+
+exclude:
+  - "**/template.md"
+
+includeNonAccepted: false
+failOnWarnings: false
+allowEmpty: false
+initializeManagedSection: false
+overwriteExistingFile: false
+writeMode: managed-section
+```
+
+| Key | Flag | Default |
+|---|---|---|
+| `source` | `--source` | `docs/decisions` |
+| `targets` | `--target` (repeatable) | `[github-copilot]` |
+| `acceptedStatuses` | `--accepted-status` (repeatable) | `[accepted]` |
+| `include` | `--include` (repeatable) | `["**/*.md"]` |
+| `exclude` | `--exclude` (repeatable) | `[]` |
+| `includeNonAccepted` | `--include-non-accepted` | `false` |
+| `failOnWarnings` | `--fail-on-warnings` | `false` |
+| `allowEmpty` | `--allow-empty` | `false` |
+| `initializeManagedSection` | `--initialize-managed-section` | `false` |
+| `overwriteExistingFile` | `--overwrite-existing-file` | `false` |
+| `writeMode` | `--write-mode` | `managed-section` |
+
+- Precedence: explicitly supplied flags, then the configuration file, then the
+  defaults. A flag only overrides when it is given, so `--fail-on-warnings=false`
+  overrides `failOnWarnings: true`.
+- Repeatable flags **replace** the configured list. They do not extend it.
+- Unknown keys, wrong types, invalid values and multiple YAML documents are
+  rejected.
+- `--root` is relative to the current directory. `--config`, `--source`,
+  `--output` and the configured `source` are relative to the root, and must
+  stay inside it. A file argument of `extract` or `validate` is relative to the
+  current directory. Its source identifier is its root-relative path when it
+  lies inside the root.
+- There is no environment-variable configuration and no Git-root detection.
+- `extract` uses the configuration only for status settings. `generate
+  --output -` ignores configured targets and file-writing options.
+
+Glob semantics (`include`, `exclude`): patterns are relative to the source
+directory and use `/`. `*`, `?` and `[...]` match within one path segment. A
+`**` segment matches zero or more segments. Matching is case-sensitive. A
+pattern without `/` matches only files directly in the source directory, so use
+`**/*.md` for any depth.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | success (including an `extract` of a status-excluded ADR) |
+| 1 | operational error, invalid arguments or configuration, validation failure, malformed or uninitialised managed section in `check` |
+| 2 | `check` found instruction drift (a missing or stale target) |
+
+Invalid arguments also print a hint to run `--help`. A process killed by a
+signal, for example `SIGPIPE`, reports a shell-specific status.
+
+## CI/CD integration
+
+```yaml
+# GitHub Actions
+- run: go install github.com/ungerts/adr-instructions/cmd/adr-instructions@latest
+- run: adr-instructions validate --fail-on-warnings
+- run: adr-instructions check --target agents-md --target claude-code --show-diff
+```
+
+`check` exits 2 on drift. Run `adr-instructions generate` locally and commit the
+result. `--show-diff` prints a unified diff per stale target to stderr, capped
+at 200 lines per target. Only the diagnostic is capped, never the instructions.
+
+## Security and filesystem behaviour
+
+- Markdown, YAML, configuration, paths and stdin are treated as untrusted data.
+  ADR content is never executed or interpreted as instructions.
+- YAML is parsed into a node tree. Aliases are not expanded into values.
+- Discovery never follows symbolic links. Matching links and special files
+  (pipes, devices) are skipped with an info diagnostic, and a symlinked source
+  directory is rejected. Only regular files are read, and they are checked
+  before they are opened.
+- Source and output paths must resolve inside the repository root. An output
+  path is rejected if any existing component is a symbolic link, if it exists
+  and is not a regular file, if it is an ADR source, or if it would be
+  discovered as one.
+- ADR content containing managed-section markers is rejected, so generated
+  files cannot get ambiguous section boundaries.
+- Source ADRs are never written.
+
+## Determinism guarantees
+
+Canonical output contains no timestamps, host or user names, absolute paths,
+environment-dependent text or locale- or terminal-dependent formatting. It
+always uses LF line endings and UTF-8. ADR order is by source-relative path,
+never by filesystem enumeration order. Diagnostics have a stable order.
+
+## Compatibility with the Maven plugin
+
+Verified by tests that reuse the plugin's integration-test fixtures
+(`testdata/reference`, `internal/cli/reference_test.go`):
+
+- the rendered decision blocks (from the first `### ` on) are byte-identical
+  to the plugin's expected output for the `github-copilot-default`,
+  `claude-default` and `agents-md-default` fixtures
+- managed-section replacement, unknown-status handling, duplicate diagnostics
+  with `failOnWarnings`, invalid-ADR failure and exclude patterns behave as the
+  plugin's `verify.groovy` assertions require
+- Maven-generated whole-file output is recognised and migrated
+
+Deliberate differences:
+
+| Area | Maven plugin | This CLI |
+|---|---|---|
+| Generated marker | `<!-- Generated by adr-instructions-maven-plugin. … -->` as the first body line | `<!-- Generated by adr-instructions. Do not edit manually. -->` in the file wrapper, not in the canonical body. Both markers are recognised, but `check` reports plugin-generated content as stale until `generate` runs once. |
+| Header wording | "…instead of editing this generated section…" | "…instead of editing these generated instructions…" (the body is also used outside managed sections) |
+| Frontmatter | regex for `status` | YAML parser. Malformed YAML and unclosed frontmatter are errors, not ignored. |
+| Status prefix | `startsWith` (`accepted-ish` is accepted) | first-word match (`accepted-ish` is unrecognised) |
+| Title | inline markup flattened to text | inline Markdown kept as written (for example backticks) |
+| Decision lead | ends at the first heading of any level | ends at the next heading of level 1–3, so `####`+ headings are preserved |
+| Status line | `Status: proposed` only with `includeNonAccepted` | `` Status: `proposed` ``, also for non-accepted statuses included through `acceptedStatuses` |
+| Ambiguity | duplicate Decision Outcome or subsections: first wins | rejected as errors |
+| Line ending of managed file | file text normalised and re-joined | bytes outside the managed section preserved exactly |
+| Empty collection | header only | header plus "No architecture decisions are currently included." |
+| Extra | — | JSON output, stdin/stdout modes, `extract`, `validate`, marker-injection and symlink checks |
+
+Byte-for-byte compatibility of whole files is not claimed.
+
+## Known limitations
+
+- Only MADR-style section names in English are recognised.
+- Relative links in selected content are not rewritten.
+- Heading levels inside selected content are not adjusted.
+- Inputs are buffered completely (16 MiB limit per document).
+- Symbolic links are never followed during discovery, even inside the
+  repository.
+- `check` ignores line-ending and surrounding-whitespace differences, so a file
+  `check` reports as up to date may still be rewritten (normalised) by
+  `generate`.
+- Platform coverage: developed and tested on Windows. Linux and macOS are
+  covered by the CI matrix, and the race detector runs on Linux in CI.
+
+## Development
+
+```sh
+go build ./...
+go build -o adr-instructions ./cmd/adr-instructions
+go test ./...
+go test -race ./...                 # needs cgo (a C compiler) on Windows
+go test -cover ./...
+go test ./internal/instructions -update   # regenerate golden files
+go test ./internal/madr -fuzz FuzzParse -fuzztime 30s
+go test ./internal/instructions -fuzz FuzzApply -fuzztime 30s
+bash scripts/e2e.sh ./adr-instructions    # end-to-end shell pipelines (needs jq)
+goreleaser check                          # validate .goreleaser.yaml
+```
+
+Layout:
+
+```text
+cmd/adr-instructions   entry point (exit code mapping only)
+internal/madr          MADR parsing, status, validation (no I/O)
+internal/instructions  Markdown/JSON rendering, targets, managed sections, diff (no I/O)
+internal/repository    discovery, globbing, safe reads, atomic writes, path checks
+internal/config        configuration file, defaults, validation
+internal/cli           Cobra commands, flag resolution, streams, exit codes
+testdata               fixtures, including adapted reference fixtures
+```
+
+Release versions are injected with
+`-ldflags "-X github.com/ungerts/adr-instructions/internal/cli.version=<version>"`.
+Binaries installed with `go install …@<version>` report the module version.
+Local builds report `dev`.
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE). The fixtures in `testdata/reference`
+are copied from adr-instructions-maven-plugin (Apache-2.0). See
+[testdata/reference/NOTICE.md](testdata/reference/NOTICE.md).

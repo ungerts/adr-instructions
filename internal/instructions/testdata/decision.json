@@ -1,0 +1,8 @@
+{
+  "title": "Version REST APIs",
+  "status": "",
+  "source": "docs/decisions/api/0002-version-rest-apis.md",
+  "decision": "Use path-based versioning:\n\n```text\n/api/v1/orders\n```",
+  "consequences": "",
+  "confirmation": ""
+}

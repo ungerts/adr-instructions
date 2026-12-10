@@ -1,0 +1,9 @@
+# Build output
+/adr-instructions
+/adr-instructions.exe
+/dist/
+
+# Test and coverage artefacts
+*.test
+*.out
+coverage.*

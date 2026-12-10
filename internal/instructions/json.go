@@ -1,0 +1,66 @@
+package instructions
+
+import (
+	"bytes"
+	"encoding/json"
+
+	"github.com/ungerts/adr-instructions/internal/madr"
+)
+
+// DecisionJSON is the JSON representation of one projected ADR. Every field
+// is always present; absent sections and a missing status are empty strings.
+type DecisionJSON struct {
+	Title        string `json:"title"`
+	Status       string `json:"status"`
+	Source       string `json:"source"`
+	Decision     string `json:"decision"`
+	Consequences string `json:"consequences"`
+	Confirmation string `json:"confirmation"`
+}
+
+// CollectionJSON is the JSON representation of generated instructions.
+type CollectionJSON struct {
+	Decisions []DecisionJSON `json:"decisions"`
+}
+
+// ToJSON converts an ADR to its JSON representation.
+func ToJSON(a madr.ADR) DecisionJSON {
+	return DecisionJSON{
+		Title:        a.Title,
+		Status:       a.Status.Raw,
+		Source:       a.Source,
+		Decision:     a.Decision,
+		Consequences: a.Consequences,
+		Confirmation: a.Confirmation,
+	}
+}
+
+// DecisionJSONBytes encodes a single ADR, or JSON null when a is nil (an ADR
+// excluded by its status). The output is indented and ends with a newline.
+func DecisionJSONBytes(a *madr.ADR) ([]byte, error) {
+	if a == nil {
+		return encode(nil)
+	}
+	return encode(ToJSON(*a))
+}
+
+// CollectionJSONBytes encodes the selected ADRs as a collection. An empty
+// collection encodes as {"decisions": []}.
+func CollectionJSONBytes(adrs []madr.ADR) ([]byte, error) {
+	c := CollectionJSON{Decisions: make([]DecisionJSON, 0, len(adrs))}
+	for _, a := range adrs {
+		c.Decisions = append(c.Decisions, ToJSON(a))
+	}
+	return encode(c)
+}
+
+func encode(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}

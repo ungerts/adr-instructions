@@ -1,0 +1,195 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode"
+
+	"github.com/spf13/cobra"
+
+	"github.com/ungerts/adr-instructions/internal/config"
+	"github.com/ungerts/adr-instructions/internal/instructions"
+	"github.com/ungerts/adr-instructions/internal/madr"
+)
+
+// stdinName is the source identifier for standard input without --source-name.
+const stdinName = "stdin"
+
+// options holds the flag values of all commands. Each command registers only
+// the flags that are meaningful for it.
+type options struct {
+	root, config       string
+	source, sourceName string
+	targets            []string
+	output, format     string
+	include, exclude   []string
+	acceptedStatuses   []string
+	includeNonAccepted bool
+	failOnWarnings     bool
+	allowEmpty         bool
+	initialize         bool
+	writeMode          string
+	overwrite          bool
+	dryRun, showDiff   bool
+}
+
+func (o *options) addRootFlags(cmd *cobra.Command) {
+	f := cmd.Flags()
+	f.StringVar(&o.root, "root", ".", "repository root; other paths are resolved against it")
+	f.StringVar(&o.config, "config", "", "configuration file (default: <root>/"+config.DefaultFileName+" if present)")
+}
+
+func (o *options) addSourceFlags(cmd *cobra.Command, allowStdin bool) {
+	f := cmd.Flags()
+	usage := "ADR source directory, relative to the root (default " + config.DefaultSource + ")"
+	if allowStdin {
+		usage += `; "-" reads one ADR from standard input`
+	}
+	f.StringVar(&o.source, "source", "", usage)
+	f.StringArrayVar(&o.include, "include", nil, "include glob relative to the source directory (repeatable; replaces configured includes)")
+	f.StringArrayVar(&o.exclude, "exclude", nil, "exclude glob relative to the source directory (repeatable; replaces configured excludes)")
+	f.BoolVar(&o.allowEmpty, "allow-empty", false, "succeed when no ADR files are found")
+}
+
+func (o *options) addSourceNameFlag(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&o.sourceName, "source-name", "", `source identifier for standard input (metadata only; default "`+stdinName+`")`)
+}
+
+func (o *options) addStatusFlags(cmd *cobra.Command) {
+	f := cmd.Flags()
+	f.StringArrayVar(&o.acceptedStatuses, "accepted-status", nil, "status treated as accepted (repeatable; replaces configured statuses; default accepted)")
+	f.BoolVar(&o.includeNonAccepted, "include-non-accepted", false, "include ADRs of every status and show their status")
+}
+
+func (o *options) addFailOnWarningsFlag(cmd *cobra.Command) {
+	cmd.Flags().BoolVar(&o.failOnWarnings, "fail-on-warnings", false, "treat warnings as failures")
+}
+
+func (o *options) addTargetFlags(cmd *cobra.Command) {
+	cmd.Flags().StringArrayVar(&o.targets, "target", nil,
+		"instruction target: "+strings.Join(instructions.TargetIDs(), ", ")+" (repeatable; default "+instructions.DefaultTargetID+")")
+}
+
+func (o *options) addWriteModeFlag(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&o.writeMode, "write-mode", "", "managed-section (default) or replace-file")
+}
+
+func (o *options) addFormatFlag(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&o.format, "format", "markdown", "output format: markdown or json")
+}
+
+// resolveRoot returns the absolute repository root.
+func (o *options) resolveRoot() (string, error) {
+	root, err := filepath.Abs(o.root)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		return "", fmt.Errorf("repository root: %w", err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("repository root %q is not a directory", o.root)
+	}
+	return root, nil
+}
+
+// settings resolves the effective settings: explicitly supplied flags
+// override the configuration file, which overrides the defaults.
+func (o *options) settings(cmd *cobra.Command) (root string, s config.Settings, err error) {
+	root, err = o.resolveRoot()
+	if err != nil {
+		return "", s, err
+	}
+	file, _, err := config.Load(root, o.config)
+	if err != nil {
+		return "", s, err
+	}
+	s = file.Resolve()
+
+	changed := cmd.Flags().Changed
+	if changed("source") {
+		if err := config.ValidateSource(o.source); err != nil {
+			return "", s, usageError("--%v", err)
+		}
+		s.Source = o.source
+	}
+	if changed("target") {
+		s.Targets = o.targets
+	}
+	if changed("accepted-status") {
+		if err := config.ValidateStatuses(o.acceptedStatuses); err != nil {
+			return "", s, usageError("--accepted-status: %v", err)
+		}
+		s.AcceptedStatuses = o.acceptedStatuses
+	}
+	if changed("include") {
+		if err := config.ValidatePatterns(o.include); err != nil {
+			return "", s, usageError("--include: %v", err)
+		}
+		s.Include = o.include
+	}
+	if changed("exclude") {
+		if err := config.ValidatePatterns(o.exclude); err != nil {
+			return "", s, usageError("--exclude: %v", err)
+		}
+		s.Exclude = o.exclude
+	}
+	if changed("write-mode") {
+		mode, err := instructions.ParseWriteMode(o.writeMode)
+		if err != nil {
+			return "", s, usageError("--write-mode: %v", err)
+		}
+		s.WriteMode = mode
+	}
+	for _, b := range []struct {
+		flag string
+		src  bool
+		dst  *bool
+	}{
+		{"include-non-accepted", o.includeNonAccepted, &s.IncludeNonAccepted},
+		{"fail-on-warnings", o.failOnWarnings, &s.FailOnWarnings},
+		{"allow-empty", o.allowEmpty, &s.AllowEmpty},
+		{"initialize-managed-section", o.initialize, &s.InitializeManagedSection},
+		{"overwrite-existing-file", o.overwrite, &s.OverwriteExistingFile},
+	} {
+		if changed(b.flag) {
+			*b.dst = b.src
+		}
+	}
+	return root, s, nil
+}
+
+// checkFormat validates --format.
+func (o *options) checkFormat() error {
+	switch o.format {
+	case "markdown", "json":
+		return nil
+	}
+	return usageError("--format must be markdown or json, not %q", o.format)
+}
+
+// stdinSourceName validates --source-name, which is allowed only when the
+// input is standard input.
+func (o *options) stdinSourceName(cmd *cobra.Command, readsStdin bool) (string, error) {
+	if !cmd.Flags().Changed("source-name") {
+		return stdinName, nil
+	}
+	if !readsStdin {
+		return "", usageError(`--source-name is only valid when reading standard input ("-")`)
+	}
+	name := strings.TrimSpace(o.sourceName)
+	if name == "" || name != o.sourceName {
+		return "", usageError("--source-name must be non-empty and must not have surrounding whitespace")
+	}
+	if strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return "", usageError("--source-name must not contain control characters")
+	}
+	return name, nil
+}
+
+func policy(s config.Settings) madr.Policy {
+	return madr.Policy{AcceptedStatuses: s.AcceptedStatuses, IncludeNonAccepted: s.IncludeNonAccepted}
+}

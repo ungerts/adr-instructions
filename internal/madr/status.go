@@ -1,0 +1,137 @@
+package madr
+
+import "strings"
+
+// StatusClass is the normalised lifecycle class of an ADR status.
+type StatusClass int
+
+// Status classes. StatusMissing means the frontmatter has no status value (or
+// there is no frontmatter); StatusUnrecognized means a value is present but is
+// not one of the MADR lifecycle keywords.
+const (
+	StatusMissing StatusClass = iota
+	StatusAccepted
+	StatusProposed
+	StatusRejected
+	StatusDeprecated
+	StatusSuperseded
+	StatusUnrecognized
+)
+
+// String returns the lower-case class name.
+func (c StatusClass) String() string {
+	switch c {
+	case StatusMissing:
+		return "missing"
+	case StatusAccepted:
+		return "accepted"
+	case StatusProposed:
+		return "proposed"
+	case StatusRejected:
+		return "rejected"
+	case StatusDeprecated:
+		return "deprecated"
+	case StatusSuperseded:
+		return "superseded"
+	default:
+		return "unrecognized"
+	}
+}
+
+// Status is an ADR status as read from YAML frontmatter.
+type Status struct {
+	// Raw is the trimmed original value; empty when the status is missing.
+	Raw   string
+	Class StatusClass
+}
+
+// ParseStatus classifies a raw frontmatter status value.
+//
+// Normalisation: the value is trimmed and lower-cased, and its first word
+// (delimited by whitespace or one of ",;:()") is compared with the MADR
+// keywords. "supersede" is accepted as a synonym of "superseded". This keeps
+// values such as "superseded by ADR-0009" recognisable without broad
+// substring matching: "accepted-ish" or "not accepted" are unrecognised.
+func ParseStatus(raw string) Status {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return Status{Class: StatusMissing}
+	}
+	word := strings.ToLower(raw)
+	if i := strings.IndexFunc(word, isStatusDelimiter); i >= 0 {
+		word = word[:i]
+	}
+	class := StatusUnrecognized
+	switch word {
+	case "accepted":
+		class = StatusAccepted
+	case "proposed":
+		class = StatusProposed
+	case "rejected":
+		class = StatusRejected
+	case "deprecated":
+		class = StatusDeprecated
+	case "superseded", "supersede":
+		class = StatusSuperseded
+	}
+	return Status{Raw: raw, Class: class}
+}
+
+func isStatusDelimiter(r rune) bool {
+	switch r {
+	case ' ', '\t', ',', ';', ':', '(', ')':
+		return true
+	}
+	return false
+}
+
+// Label returns the value used to display the status: the original value when
+// present, otherwise "unknown".
+func (s Status) Label() string {
+	if s.Raw != "" {
+		return s.Raw
+	}
+	return "unknown"
+}
+
+// Policy decides which ADRs are included in generated instructions.
+type Policy struct {
+	// AcceptedStatuses lists the statuses treated as accepted. Each entry is
+	// compared case-insensitively with both the full raw status value and the
+	// status class name.
+	AcceptedStatuses []string
+	// IncludeNonAccepted includes every ADR regardless of its status.
+	IncludeNonAccepted bool
+}
+
+// DefaultAcceptedStatuses is the default value of Policy.AcceptedStatuses.
+var DefaultAcceptedStatuses = []string{"accepted"}
+
+// Includes reports whether an ADR with status s is included. ADRs without a
+// status are always included (an informational diagnostic is reported).
+func (p Policy) Includes(s Status) bool {
+	if p.IncludeNonAccepted || s.Class == StatusMissing {
+		return true
+	}
+	raw := strings.ToLower(s.Raw)
+	class := s.Class.String()
+	for _, accepted := range p.AcceptedStatuses {
+		a := strings.ToLower(strings.TrimSpace(accepted))
+		if a == raw || (s.Class != StatusUnrecognized && a == class) {
+			return true
+		}
+	}
+	return false
+}
+
+// Select splits adrs into included and excluded ADRs, preserving order.
+func Select(adrs []ADR, p Policy) (included, excluded []ADR) {
+	for _, a := range adrs {
+		if p.Includes(a.Status) {
+			included = append(included, a)
+		} else {
+			excluded = append(excluded, a)
+		}
+	}
+	return included, excluded
+}
