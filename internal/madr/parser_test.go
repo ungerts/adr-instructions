@@ -610,3 +610,32 @@ func TestParsePlaceholderTitle(t *testing.T) {
 		}
 	}
 }
+
+func TestParseToolDirectiveInContent(t *testing.T) {
+	tests := []struct {
+		name, tail string
+		want       []string
+	}{
+		{"file-wide markdownlint directive at the end", "\n<!-- markdownlint-disable-file MD022 MD041 -->\n", []string{"7 warning"}},
+		{"range directive", "\n<!-- markdownlint-disable MD013 -->\nlong\n\n<!-- markdownlint-enable MD013 -->\n", []string{"7 warning", "10 warning"}},
+		{"prettier range", "\n<!-- prettier-ignore-start -->\n\n| a |\n\n<!-- prettier-ignore-end -->\n", []string{"7 warning", "11 warning"}},
+		{"next-line directive is local", "\n<!-- markdownlint-disable-next-line MD013 -->\nlong\n", nil},
+		{"plain comment", "\n<!-- This is an optional element. -->\n", nil},
+		{"in code block", "\n```\n<!-- markdownlint-disable-file -->\n```\n", nil},
+	}
+	for _, tt := range tests {
+		adr := mustParse(t, "# T\n\n## Decision Outcome\n\nChosen option: x.\n"+tt.tail)
+		if got := findingCodes(adr, "tool-directive-in-content"); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
+		}
+	}
+	adr := mustParse(t, "# T\n\n## Decision Outcome\n\nChosen option: x.\n\n<!-- markdownlint-disable-file MD022 -->\n")
+	if f := adr.Findings; len(f) != 1 || f[0].Message != `selected content contains the tool directive "markdownlint-disable-file", which is copied unchanged and then applies to the rest of the generated instruction file; move it out of the section, for example to the top of the ADR` {
+		t.Errorf("message: %v", f)
+	}
+	// Outside the selected sections a directive is not reported.
+	adr = mustParse(t, "# T\n\n## Decision Outcome\n\nChosen option: x.\n\n## More Information\n\n<!-- markdownlint-disable-file -->\n")
+	if got := findingCodes(adr, "tool-directive-in-content"); got != nil {
+		t.Errorf("unselected section: %q", got)
+	}
+}

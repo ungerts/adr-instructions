@@ -307,6 +307,13 @@ Parsing rules:
   heading level is reported once, at the first heading, with the number of
   such headings. In Considered Options and Pros and Cons of the Options, where
   MADR puts one `###` heading per option, the finding is info, not a warning.
+- Directives of Markdown tools in HTML comments are copied like any other
+  content. Those that apply beyond the comment, for example
+  `<!-- markdownlint-disable-file MD022 -->` at the end of an ADR, would then
+  apply to the rest of the generated file, so they are reported as
+  `tool-directive-in-content` warnings. Local forms such as
+  `markdownlint-disable-next-line` are not reported. Move such a directive
+  out of the selected sections, for example to the top of the ADR.
 - A `Consequences` or `Confirmation` heading that is not a `###` inside
   Decision Outcome (for example `## Consequences` as a sibling section, or
   `#### Consequences` inside it) is reported as a `misplaced-subsection`
@@ -401,6 +408,7 @@ text.
 | `empty-decision-outcome` | warning | included ADR whose Decision Outcome, Consequences and Confirmation are all empty |
 | `relative-link` | warning | selected content of an included ADR contains a relative link or image, which is copied unchanged |
 | `heading-level-conflict` | warning (info for `###` in `consideredOptions` and `prosAndCons`) | selected content of an included ADR contains a top-level `####` heading, or a `###` heading in a selected additional section; one finding per section and level |
+| `tool-directive-in-content` | warning | selected content of an included ADR contains an HTML-comment directive of a Markdown tool that applies beyond the comment (`markdownlint-disable-file`, `markdownlint-disable`/`-enable`, `-capture`/`-restore`, `-configure-file`, `prettier-ignore-start`/`-end`); copied unchanged, it would affect the rest of the generated file |
 | `misplaced-subsection` | warning | included ADR has a `Consequences`, consequence-part or `Confirmation` heading that is not a `###` inside Decision Outcome |
 | `unknown-subsection` | warning | included ADR has a `###` subsection of Decision Outcome that is neither Consequences, a consequence part nor Confirmation, and `sections.decisionOutcomeSubsections` is `ignore`; its content is not projected |
 | `unknown-status` | warning | unrecognised status, excluded |

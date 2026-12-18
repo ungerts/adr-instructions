@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -397,6 +398,20 @@ func contentFindings(b block, body []byte, source string, line int, core bool) [
 				Message: "selected content contains a level-3 heading, which appears at the same level as the generated ADR title headings"})
 		}
 	}
+	if h, ok := b.node.(*ast.HTMLBlock); ok {
+		var text strings.Builder
+		for i := 0; i < h.Lines().Len(); i++ {
+			seg := h.Lines().At(i)
+			text.Write(seg.Value(body))
+		}
+		if h.HasClosure() {
+			text.Write(h.ClosureLine.Value(body))
+		}
+		if m := toolDirective.FindStringSubmatch(text.String()); m != nil {
+			diags = append(diags, Diagnostic{Code: "tool-directive-in-content", Severity: Warning, Source: source, Line: line,
+				Message: fmt.Sprintf("selected content contains the tool directive %q, which is copied unchanged and then applies to the rest of the generated instruction file; move it out of the section, for example to the top of the ADR", m[1])})
+		}
+	}
 	_ = ast.Walk(b.node, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
@@ -454,6 +469,12 @@ func bundleHeadingConflicts(id SectionID, diags []Diagnostic) []Diagnostic {
 	}
 	return out
 }
+
+// toolDirective matches HTML-comment directives of Markdown tools whose
+// effect extends beyond the comment: markdownlint's disable, enable,
+// capture, restore and configure-file (not the -line and -next-line forms)
+// and prettier's ignore ranges.
+var toolDirective = regexp.MustCompile(`(?i)<!--\s*(markdownlint-(?:disable|enable)(?:-file)?|markdownlint-(?:capture|restore|configure-file)|prettier-ignore-(?:start|end))(?:\s|-->|$)`)
 
 // isRelativeDestination reports whether a link destination is a relative
 // path: it has no URL scheme and does not start with '#' or '/'.
