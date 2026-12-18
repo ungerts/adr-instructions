@@ -262,7 +262,7 @@ Extracted information:
 | Date | `date` key of the YAML frontmatter, as written (optional) |
 | Decision makers | `decision-makers` key: a scalar (one entry, kept as written) or a list of scalars (optional) |
 | Decision | text of `## Decision Outcome` up to its first heading of level 1–3 |
-| Consequences | `### Consequences` inside Decision Outcome |
+| Consequences | `### Consequences` inside Decision Outcome, and the MADR 2.x parts `### Positive Consequences` / `### Negative Consequences` (see below) |
 | Confirmation | `### Confirmation` inside Decision Outcome |
 | Source | repository-relative path, or `--source-name` / `stdin` for standard input |
 
@@ -271,11 +271,12 @@ Date and decision makers appear in the JSON output, and in Markdown only with
 
 The default (legacy) projection ignores everything else: Context and Problem
 Statement, Decision Drivers, Considered Options, Pros and Cons, More
-Information, unknown sections, and unknown `###` subsections of Decision
-Outcome. [Views](#views) can select the standard sections and optional
+Information and unknown sections. Unknown `###` subsections of Decision
+Outcome are ignored by default and reported (`unknown-subsection`); see
+below. [Views](#views) can select the standard sections and optional
 extension sections (`## Patterns`, `## Anti-Patterns`, `## Constraints`,
-`## Agent Guidance`, `## Implementation References`); unknown sections and
-unknown `###` subsections are always ignored.
+`## Agent Guidance`, `## Implementation References`); unknown sections are
+always ignored.
 
 Parsing rules:
 
@@ -306,7 +307,26 @@ Parsing rules:
 - A `Consequences` or `Confirmation` heading that is not a `###` inside
   Decision Outcome (for example `## Consequences` as a sibling section, or
   `#### Consequences` inside it) is reported as a `misplaced-subsection`
-  warning. Its content is either ignored or projected as part of the decision.
+  warning. The message says where its content ends up: nowhere, or as part of
+  the decision, Consequences or Confirmation.
+- MADR 2.x splits the consequences into `### Positive Consequences` and
+  `### Negative Consequences`. These **consequence parts** are recognised by
+  default (configurable with `sections.consequenceParts`, `[]` disables them)
+  and projected as Consequences, in document order. Each part keeps its
+  original heading text under a generated `#####` heading, so `Good`/`Bad`
+  stays visible; a `### Consequences` subsection that comes first is projected
+  without one. Two parts of the same name are a `duplicate-subsection` error.
+  A default part name that is also configured for another section is dropped,
+  so existing `sections` configurations keep their meaning.
+- Any other `###` subsection of Decision Outcome (for example
+  `### Bibliography synchronization` in a long decision) is an **unknown
+  subsection**. By default it is left out and reported as an
+  `unknown-subsection` warning, so content is never lost silently. With
+  `sections.decisionOutcomeSubsections: include`, unknown subsections are
+  appended to the decision in document order, each under a generated `#####`
+  heading with its original heading text.
+- Generated `#####` headings are the only text the tool adds to a section;
+  the heading text and all content are copied verbatim.
 - If the first paragraph of Decision Outcome does not start with a
   chosen-option prefix (`Chosen option`, `Chosen alternative` or
   `Selected option`; configurable with `sections.chosenOption`), it is
@@ -369,13 +389,14 @@ text.
 | `empty-h1` | error | H1 without text |
 | `missing-decision-outcome` | error | no `## Decision Outcome` |
 | `duplicate-decision-outcome` | error | more than one `## Decision Outcome` (ambiguous) |
-| `duplicate-subsection` | error | more than one `### Consequences` or `### Confirmation` in Decision Outcome |
+| `duplicate-subsection` | error | more than one `### Consequences`, `### Confirmation` or consequence part of the same name in Decision Outcome |
 | `duplicate-section` | error | an additional section selected by the view occurs more than once (ambiguous); not reported for unselected sections |
 | `managed-marker-in-content` | error | content selected by the view contains a managed-section marker |
 | `empty-decision-outcome` | warning | included ADR whose Decision Outcome, Consequences and Confirmation are all empty |
 | `relative-link` | warning | selected content of an included ADR contains a relative link or image, which is copied unchanged |
 | `heading-level-conflict` | warning | selected content of an included ADR contains a top-level `####` heading, or a `###` heading in a selected additional section |
-| `misplaced-subsection` | warning | included ADR has a `Consequences` or `Confirmation` heading that is not a `###` inside Decision Outcome |
+| `misplaced-subsection` | warning | included ADR has a `Consequences`, consequence-part or `Confirmation` heading that is not a `###` inside Decision Outcome |
+| `unknown-subsection` | warning | included ADR has a `###` subsection of Decision Outcome that is neither Consequences, a consequence part nor Confirmation, and `sections.decisionOutcomeSubsections` is `ignore`; its content is not projected |
 | `unknown-status` | warning | unrecognised status, excluded |
 | `duplicate-identifier` | warning | several files share the leading digits of their file name |
 | `duplicate-title` | warning | several ADRs share a title (case-insensitive) |
@@ -978,6 +999,10 @@ sections:
   confirmation: ["Confirmation", "Bestätigung"]
   # Expected start of Decision Outcome; [] disables missing-chosen-option
   chosenOption: ["Chosen option", "Gewählte Option"]
+  # MADR 2.x parts of Consequences; [] disables them
+  consequenceParts: ["Positive Consequences", "Negative Consequences"]
+  # Unknown ### subsections of Decision Outcome: ignore (reported) or include
+  decisionOutcomeSubsections: ignore
   # Names of the sections that views can select (see Views), for example
   constraints: ["Constraints", "Randbedingungen"]
 
@@ -1164,7 +1189,11 @@ first two and the status-line and empty-collection differences):
 | Line ending of managed file | file text normalised and re-joined | bytes outside the managed section preserved exactly |
 | Empty collection | header only | header plus "No architecture decisions are currently included." |
 | No ADRs | `failOnNoAdrs=false` skips generation | error, or instructions saying that no decisions are included with `--allow-empty` |
-| Extra | — | JSON output, stdin/stdout modes, `extract`, `validate`, marker-injection and symlink checks, more targets, metadata, configurable section names, `misplaced-subsection` and `missing-chosen-option` diagnostics |
+| Extra | — | JSON output, stdin/stdout modes, `extract`, `validate`, marker-injection and symlink checks, more targets, metadata, configurable section names, MADR 2.x consequence parts and optional unknown Decision Outcome subsections, `misplaced-subsection`, `unknown-subsection` and `missing-chosen-option` diagnostics |
+
+The plugin does not know MADR 2.x consequence parts. With `--compat maven`
+they are not recognised unless `sections.consequenceParts` is configured
+explicitly, so the projection stays the plugin's.
 
 Named views are not part of the Maven plugin's format. `--compat maven` (or
 `compatibility: maven`) works only with the legacy view: if the effective view

@@ -164,6 +164,24 @@ func TestParseChosenOption(t *testing.T) {
 	}
 }
 
+func TestParseSubsectionSettings(t *testing.T) {
+	f, err := Parse([]byte("sections: {consequenceParts: [], decisionOutcomeSubsections: include}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := f.Resolve().Sections
+	if o.ConsequenceParts == nil || len(o.ConsequenceParts) != 0 || o.Subsections != madr.SubsectionsInclude {
+		t.Errorf("sections: %+v", o)
+	}
+	f, err = Parse([]byte("sections: {consequences: [Positive Consequences]}\n"))
+	if err != nil {
+		t.Fatalf("a default part name configured as consequences: %v", err)
+	}
+	if o := f.Resolve().Sections; o.ConsequenceParts != nil || o.Subsections != madr.SubsectionsIgnore {
+		t.Errorf("defaults: %+v", o)
+	}
+}
+
 func TestParseRejectsInvalidNewKeys(t *testing.T) {
 	tests := map[string]string{
 		"unknown compatibility":      "compatibility: gradle\n",
@@ -177,6 +195,9 @@ func TestParseRejectsInvalidNewKeys(t *testing.T) {
 		"unknown section key":        "sections: {rationale: [x]}\n",
 		"empty chosen-option prefix": "sections: {chosenOption: [' ']}\n",
 		"show metadata wrong type":   "showMetadata: sometimes\n",
+		"unknown subsection mode":    "sections: {decisionOutcomeSubsections: merge}\n",
+		"part used twice":            "sections: {consequenceParts: [Pros, pros]}\n",
+		"part named like a section":  "sections: {consequenceParts: [Confirmation]}\n",
 	}
 	for name, data := range tests {
 		if _, err := Parse([]byte(data)); err == nil {

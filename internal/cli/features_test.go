@@ -203,3 +203,26 @@ func TestConfiguredSectionNames(t *testing.T) {
 		t.Errorf("stdout=%q", r.stdout)
 	}
 }
+
+func TestMADR2ConsequencePartsAndMavenCompat(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "docs", "decisions", "0001-x.md"),
+		"---\nstatus: accepted\n---\n# X\n\n## Decision Outcome\n\nChosen option: x.\n\n### Positive Consequences\n\n* p\n\n### Negative Consequences\n\n* n\n")
+
+	r := run(t, nil, "generate", "--root", root, "--output", "-")
+	assertCode(t, r, 0)
+	if !strings.Contains(r.stdout, "#### Consequences\n\n##### Positive Consequences\n\n* p\n\n##### Negative Consequences\n\n* n\n") {
+		t.Errorf("default:\n%s", r.stdout)
+	}
+	r = run(t, nil, "generate", "--root", root, "--output", "-", "--compat", "maven")
+	assertCode(t, r, 0)
+	if strings.Contains(r.stdout, "Consequences") {
+		t.Errorf("maven compat projects consequence parts:\n%s", r.stdout)
+	}
+	writeFile(t, filepath.Join(root, ".adr-instructions.yaml"), "sections: {consequenceParts: [Positive Consequences]}\n")
+	r = run(t, nil, "generate", "--root", root, "--output", "-", "--compat", "maven")
+	assertCode(t, r, 0)
+	if !strings.Contains(r.stdout, "##### Positive Consequences") || strings.Contains(r.stdout, "Negative") {
+		t.Errorf("explicit parts in maven compat:\n%s", r.stdout)
+	}
+}

@@ -474,3 +474,127 @@ func TestParseChosenOption(t *testing.T) {
 		t.Errorf("empty lead with consequences: %q", got)
 	}
 }
+
+func TestParseUnknownSubsections(t *testing.T) {
+	doc := "# T\n\n## Decision Outcome\n\nChosen option: x.\n\n### Identity\n\nKeys are stable.\n\n#### Detail\n\nd\n\n### Empty\n\n### Consequences\n\nC.\n\n### Rollout\n\nIn steps.\n\n### Confirmation\n\nF.\n"
+
+	adr, diags := Parse("x.md", []byte(doc), Options{})
+	if HasErrors(diags) {
+		t.Fatal(diags)
+	}
+	if adr.Decision != "Chosen option: x." || adr.Consequences != "C." || adr.Confirmation != "F." {
+		t.Errorf("ignore: %q / %q / %q", adr.Decision, adr.Consequences, adr.Confirmation)
+	}
+	if got := findingCodes(adr, "unknown-subsection"); !reflect.DeepEqual(got, []string{"7 warning", "15 warning", "21 warning"}) {
+		t.Errorf("unknown-subsection: %q", got)
+	}
+	if f := adr.Findings[0]; f.Message != "'### Identity' is not a recognised subsection of '## Decision Outcome'; its content is not included in the instructions (set sections.decisionOutcomeSubsections to include to add it to the decision)" {
+		t.Errorf("message: %q", f.Message)
+	}
+	if got := findingCodes(adr, "heading-level-conflict"); got != nil {
+		t.Errorf("content of an ignored subsection reported: %q", got)
+	}
+
+	adr, diags = Parse("x.md", []byte(doc), Options{Subsections: SubsectionsInclude})
+	if HasErrors(diags) {
+		t.Fatal(diags)
+	}
+	want := "Chosen option: x.\n\n##### Identity\n\nKeys are stable.\n\n#### Detail\n\nd\n\n##### Rollout\n\nIn steps."
+	if adr.Decision != want || adr.Consequences != "C." || adr.Confirmation != "F." {
+		t.Errorf("include:\n got %q\nwant %q", adr.Decision, want)
+	}
+	if got := findingCodes(adr, "unknown-subsection"); got != nil {
+		t.Errorf("unknown-subsection with include: %q", got)
+	}
+	if got := findingCodes(adr, "heading-level-conflict"); !reflect.DeepEqual(got, []string{"11 warning"}) {
+		t.Errorf("content of an included subsection not checked: %q", got)
+	}
+
+	// Included subsections without a lead.
+	adr, _ = Parse("x.md", []byte("# T\n\n## Decision Outcome\n\n### A\n\na\n"), Options{Subsections: SubsectionsInclude})
+	if adr.Decision != "##### A\n\na" {
+		t.Errorf("without lead: %q", adr.Decision)
+	}
+}
+
+func TestParseConsequenceParts(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		opts Options
+		want string
+	}{
+		{"MADR 2.x parts", "### Positive Consequences\n\n* p\n\n### Negative Consequences\n\n* n\n",
+			Options{}, "##### Positive Consequences\n\n* p\n\n##### Negative Consequences\n\n* n"},
+		{"consequences followed by parts", "### Consequences\n\n* c\n\n### Positive Consequences\n\n* p\n\n### Negative Consequences\n\n* n\n",
+			Options{}, "* c\n\n##### Positive Consequences\n\n* p\n\n##### Negative Consequences\n\n* n"},
+		{"part before consequences", "### Negative Consequences\n\n* n\n\n### Consequences\n\n* c\n",
+			Options{}, "##### Negative Consequences\n\n* n\n\n##### Consequences\n\n* c"},
+		{"empty part is skipped", "### Positive Consequences\n\n### Negative Consequences\n\n* n\n",
+			Options{}, "##### Negative Consequences\n\n* n"},
+		{"inline markup kept in title", "### *Positive* Consequences\n\n* p\n",
+			Options{}, "##### *Positive* Consequences\n\n* p"},
+		{"configured parts", "### Vorteile\n\n* p\n",
+			Options{ConsequenceParts: []string{"Vorteile"}}, "##### Vorteile\n\n* p"},
+		{"disabled parts", "### Positive Consequences\n\n* p\n",
+			Options{ConsequenceParts: []string{}}, ""},
+		{"default part configured as consequences", "### Positive Consequences\n\n* p\n",
+			Options{Consequences: []string{"Positive Consequences"}}, "* p"},
+	}
+	for _, tt := range tests {
+		doc := "# T\n\n## Decision Outcome\n\nChosen option: x.\n\n" + tt.body
+		adr, diags := Parse("x.md", []byte(doc), tt.opts)
+		if HasErrors(diags) {
+			t.Fatalf("%s: %v", tt.name, diags)
+		}
+		if adr.Consequences != tt.want {
+			t.Errorf("%s:\n got %q\nwant %q", tt.name, adr.Consequences, tt.want)
+		}
+		if adr.Decision != "Chosen option: x." {
+			t.Errorf("%s: decision %q", tt.name, adr.Decision)
+		}
+	}
+
+	_, diags := Parse("x.md", []byte("# T\n\n## Decision Outcome\n\n### Positive Consequences\n\na\n\n### positive consequences\n\nb\n"), Options{})
+	if len(diags) != 1 || diags[0].Code != "duplicate-subsection" || diags[0].Line != 9 ||
+		diags[0].Message != "'## Decision Outcome' contains more than one '### positive consequences' subsection" {
+		t.Errorf("duplicate part: %v", diags)
+	}
+
+	adr := mustParse(t, "# T\n\n## Decision Outcome\n\nChosen option: x\n\n## Positive Consequences\n\np\n")
+	if got := findingCodes(adr, "misplaced-subsection"); !reflect.DeepEqual(got, []string{"7 warning"}) ||
+		adr.Findings[0].Message != "'## Positive Consequences' is not a '### Positive Consequences' subsection of '## Decision Outcome'; its content is not included in the instructions" {
+		t.Errorf("misplaced part: %v", adr.Findings)
+	}
+}
+
+func TestParseMisplacedSubsectionEffect(t *testing.T) {
+	tests := []struct {
+		name, doc, effect string
+		opts              Options
+	}{
+		{"inside ignored subsection", "# T\n\n## Decision Outcome\n\nx\n\n### Notes\n\n#### Confirmation\n",
+			"its content is not included in the instructions", Options{}},
+		{"inside included subsection", "# T\n\n## Decision Outcome\n\nx\n\n### Notes\n\n#### Confirmation\n",
+			"its content is included as part of the decision, not as Confirmation", Options{Subsections: SubsectionsInclude}},
+		{"inside consequences", "# T\n\n## Decision Outcome\n\nx\n\n### Consequences\n\n#### Confirmation\n",
+			"its content is included as part of Consequences, not as Confirmation", Options{}},
+		{"inside an additional section", "# T\n\n## Decision Outcome\n\nx\n\n## More Information\n\n#### Confirmation\n",
+			"its content is not included in the instructions", Options{}},
+	}
+	for _, tt := range tests {
+		adr, diags := Parse("x.md", []byte(tt.doc), tt.opts)
+		if HasErrors(diags) {
+			t.Fatalf("%s: %v", tt.name, diags)
+		}
+		var msg string
+		for _, f := range adr.Findings {
+			if f.Code == "misplaced-subsection" {
+				msg = f.Message
+			}
+		}
+		if !strings.HasSuffix(msg, "; "+tt.effect) {
+			t.Errorf("%s: %q", tt.name, msg)
+		}
+	}
+}

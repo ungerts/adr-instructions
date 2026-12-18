@@ -51,6 +51,65 @@ type Options struct {
 	// nil means DefaultChosenOptionPrefixes; an empty, non-nil list disables
 	// the missing-chosen-option check.
 	ChosenOption []string
+
+	// ConsequenceParts lists the names of H3 subsections of Decision Outcome
+	// that hold a part of the consequences, as in MADR 2.x ("Positive
+	// Consequences", "Negative Consequences"). nil means
+	// DefaultConsequenceParts; an empty, non-nil list disables them.
+	ConsequenceParts []string
+
+	// Subsections decides what happens with H3 subsections of Decision
+	// Outcome that are neither Consequences, a consequence part nor
+	// Confirmation. The zero value ignores them and reports each one as an
+	// unknown-subsection warning.
+	Subsections SubsectionMode
+}
+
+// SubsectionMode decides how unknown H3 subsections of Decision Outcome are
+// handled.
+type SubsectionMode int
+
+// Subsection modes.
+const (
+	// SubsectionsIgnore leaves unknown subsections out of the projection and
+	// reports them (unknown-subsection).
+	SubsectionsIgnore SubsectionMode = iota
+	// SubsectionsInclude appends unknown subsections to the decision, each
+	// under a generated level-5 heading with the original heading text.
+	SubsectionsInclude
+)
+
+// ParseSubsectionMode parses "ignore" or "include".
+func ParseSubsectionMode(s string) (SubsectionMode, error) {
+	switch s {
+	case "ignore":
+		return SubsectionsIgnore, nil
+	case "include":
+		return SubsectionsInclude, nil
+	}
+	return SubsectionsIgnore, fmt.Errorf("must be ignore or include, not %q", s)
+}
+
+// DefaultConsequenceParts are the consequence part names used when
+// Options.ConsequenceParts is nil.
+var DefaultConsequenceParts = []string{"Positive Consequences", "Negative Consequences"}
+
+// consequenceParts returns the effective consequence part names. A default
+// name that is also configured for Decision Outcome, Consequences or
+// Confirmation is dropped, so configurations written before consequence
+// parts existed keep their meaning.
+func (o Options) consequenceParts() []string {
+	if o.ConsequenceParts != nil {
+		return o.ConsequenceParts
+	}
+	d, c, f := o.names()
+	var parts []string
+	for _, p := range DefaultConsequenceParts {
+		if !matchesName(p, d) && !matchesName(p, c) && !matchesName(p, f) {
+			parts = append(parts, p)
+		}
+	}
+	return parts
 }
 
 // Default section names.
@@ -104,14 +163,19 @@ func (o Options) Validate() error {
 	for _, group := range []struct {
 		section string
 		names   []string
-	}{{"decisionOutcome", d}, {"consequences", c}, {"confirmation", f}} {
+	}{{"decisionOutcome", d}, {"consequences", c}, {"confirmation", f}, {"consequenceParts", o.consequenceParts()}} {
 		for _, name := range group.names {
 			n := normalizeHeading(name)
 			if n == "" {
 				return fmt.Errorf("%s: section names must not be empty", group.section)
 			}
-			if other, ok := seen[n]; ok && other != group.section {
-				return fmt.Errorf("section name %q is used for both %s and %s", name, other, group.section)
+			if other, ok := seen[n]; ok {
+				if other == group.section && group.section == "consequenceParts" {
+					return fmt.Errorf("consequenceParts: name %q is listed more than once", name)
+				}
+				if other != group.section {
+					return fmt.Errorf("section name %q is used for both %s and %s", name, other, group.section)
+				}
 			}
 			seen[n] = group.section
 		}
@@ -146,7 +210,7 @@ func (o Options) Validate() error {
 }
 
 func isLegacyGroup(section string) bool {
-	return section == "decisionOutcome" || section == "consequences" || section == "confirmation"
+	return section == "decisionOutcome" || section == "consequences" || section == "confirmation" || section == "consequenceParts"
 }
 
 // Severity classifies a diagnostic.

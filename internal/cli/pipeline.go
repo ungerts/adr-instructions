@@ -120,10 +120,11 @@ func analyze(in inputs, s config.Settings, views ...instructions.View) analysis 
 		views = []instructions.View{instructions.LegacyView()}
 	}
 	p := policy(s)
+	opts := parseOptions(s)
 	var a analysis
 	a.diags = append(a.diags, in.diags...)
 	for _, doc := range in.docs {
-		d, diags := madr.ParseDocument(doc.source, doc.content, s.Sections)
+		d, diags := madr.ParseDocument(doc.source, doc.content, opts)
 		if !madr.HasErrors(diags) {
 			var checks [][]madr.Diagnostic
 			for _, v := range views {
@@ -151,6 +152,17 @@ func analyze(in inputs, s config.Settings, views ...instructions.View) analysis 
 		}
 	}
 	return a
+}
+
+// parseOptions returns the parse options for the settings. In the Maven
+// plugin's format, MADR 2.x consequence parts are not recognised unless they
+// are configured explicitly, so the projection stays that of the plugin.
+func parseOptions(s config.Settings) madr.Options {
+	opts := s.Sections
+	if s.Style == instructions.StyleMaven && opts.ConsequenceParts == nil {
+		opts.ConsequenceParts = []string{}
+	}
+	return opts
 }
 
 // union concatenates diagnostic lists, dropping entries of a later list that

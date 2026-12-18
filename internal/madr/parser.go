@@ -55,6 +55,14 @@ type block struct {
 //     lead text ends at the next heading of level 1-3. Consequences and
 //     Confirmation are H3s inside Decision Outcome and end at the next heading
 //     of level 1-3. Headings of level 4-6 are kept as nested content.
+//   - Consequence parts (MADR 2.x "Positive Consequences", "Negative
+//     Consequences"; Options.ConsequenceParts) are H3s inside Decision
+//     Outcome that are joined into Consequences in document order, each
+//     under a generated level-5 heading with its original text (except a
+//     leading Consequences subsection).
+//   - Other H3s inside Decision Outcome are unknown subsections. They are
+//     reported as unknown-subsection warnings, or appended to the decision
+//     under generated level-5 headings with Options.Subsections.
 //   - Selected content is sliced from the source by line range, with leading
 //     and trailing blank lines removed. It is never re-rendered.
 //   - Relative links and level-4 headings in selected content are recorded in
@@ -152,32 +160,89 @@ func ParseDocument(source string, content []byte, opts Options) (Document, []Dia
 		start, end int
 	}
 	ranges := []lineRange{{SectionDecision, headings[di].last + 1, sectionEnd(di)}}
-	adr.Decision = slice(lines, ranges[0].start, ranges[0].end)
+	decision := []string{slice(lines, ranges[0].start, ranges[0].end)}
 
-	for _, sub := range []struct {
-		id    SectionID
-		names []string
-		dst   *string
-	}{
-		{SectionConsequences, consequencesNames, &adr.Consequences},
-		{SectionConfirmation, confirmationNames, &adr.Confirmation},
-	} {
-		var found []int
-		for i := di + 1; i < spanEnd; i++ {
-			if headings[i].level == 3 && matchesName(headings[i].plain, sub.names) {
-				found = append(found, i)
+	// Classify the H3 subsections of Decision Outcome: Consequences and its
+	// parts (MADR 2.x), Confirmation, and unknown subsections.
+	partNames := opts.consequenceParts()
+	var consequences, confirmation, unknown []int
+	mainCount := 0
+	partSeen := map[string]bool{}
+	for i := di + 1; i < spanEnd; i++ {
+		h := headings[i]
+		if h.level != 3 {
+			continue
+		}
+		switch {
+		case matchesName(h.plain, consequencesNames):
+			if mainCount++; mainCount > 1 {
+				return fail("duplicate-subsection", docLine(h.first),
+					fmt.Sprintf("'## %s' contains more than one '### %s' subsection", decisionNames[0], consequencesNames[0]))
 			}
-		}
-		if len(found) > 1 {
-			return fail("duplicate-subsection", docLine(headings[found[1]].first),
-				fmt.Sprintf("'## %s' contains more than one '### %s' subsection", decisionNames[0], sub.names[0]))
-		}
-		if len(found) == 1 {
-			r := lineRange{sub.id, headings[found[0]].last + 1, sectionEnd(found[0])}
-			ranges = append(ranges, r)
-			*sub.dst = slice(lines, r.start, r.end)
+			consequences = append(consequences, i)
+		case matchesName(h.plain, confirmationNames):
+			if len(confirmation) > 0 {
+				return fail("duplicate-subsection", docLine(h.first),
+					fmt.Sprintf("'## %s' contains more than one '### %s' subsection", decisionNames[0], confirmationNames[0]))
+			}
+			confirmation = append(confirmation, i)
+		case matchesName(h.plain, partNames):
+			key := normalizeHeading(h.plain)
+			if partSeen[key] {
+				return fail("duplicate-subsection", docLine(h.first),
+					fmt.Sprintf("'## %s' contains more than one '### %s' subsection", decisionNames[0], h.raw))
+			}
+			partSeen[key] = true
+			consequences = append(consequences, i)
+		default:
+			unknown = append(unknown, i)
 		}
 	}
+
+	// subsection returns the content of an H3 subsection; titled prefixes it
+	// with a generated level-5 heading carrying the original heading text,
+	// so that it stays distinguishable inside the generated section.
+	subsection := func(id SectionID, i int, titled bool) string {
+		r := lineRange{id, headings[i].last + 1, sectionEnd(i)}
+		ranges = append(ranges, r)
+		content := slice(lines, r.start, r.end)
+		if !titled || content == "" {
+			return content
+		}
+		return "##### " + headings[i].raw + "\n\n" + content
+	}
+
+	// Consequences: the subsection itself, or its parts in document order.
+	// Every piece except a leading Consequences subsection keeps its title.
+	var pieces []string
+	for k, i := range consequences {
+		main := matchesName(headings[i].plain, consequencesNames)
+		if c := subsection(SectionConsequences, i, !(k == 0 && main)); c != "" {
+			pieces = append(pieces, c)
+		}
+	}
+	adr.Consequences = strings.Join(pieces, "\n\n")
+	if len(confirmation) == 1 {
+		adr.Confirmation = subsection(SectionConfirmation, confirmation[0], false)
+	}
+
+	for _, i := range unknown {
+		if opts.Subsections == SubsectionsInclude {
+			decision = append(decision, subsection(SectionDecision, i, true))
+			continue
+		}
+		doc.structural = append(doc.structural, Diagnostic{Code: "unknown-subsection", Severity: Warning, Source: source,
+			Line: docLine(headings[i].first),
+			Message: fmt.Sprintf("'### %s' is not a recognised subsection of '## %s'; its content is not included in the instructions (set sections.decisionOutcomeSubsections to include to add it to the decision)",
+				headings[i].raw, decisionNames[0])})
+	}
+	var nonEmpty []string
+	for _, d := range decision {
+		if d != "" {
+			nonEmpty = append(nonEmpty, d)
+		}
+	}
+	adr.Decision = strings.Join(nonEmpty, "\n\n")
 
 	// Additional H2 sections end at the next heading of level 1 or 2.
 	coreNames := append(append(append([]string(nil), decisionNames...), consequencesNames...), confirmationNames...)
@@ -224,27 +289,46 @@ func ParseDocument(source string, content []byte, opts Options) (Document, []Dia
 		}
 	}
 
-	// Consequences and Confirmation headings that are not H3s inside
-	// Decision Outcome are not selected as such.
+	// Consequences, consequence-part and Confirmation headings that are not
+	// H3s inside Decision Outcome are not selected as such. The message names
+	// the core section that receives their content, if any.
+	expected := []struct {
+		kind, name string
+		names      []string
+	}{{"Consequences", consequencesNames[0], consequencesNames}, {"Confirmation", confirmationNames[0], confirmationNames}}
+	for _, p := range partNames {
+		expected = append(expected, struct {
+			kind, name string
+			names      []string
+		}{"Consequences", p, []string{p}})
+	}
 	for i, h := range headings {
 		if h.level == 3 && i > di && i < spanEnd {
 			continue
 		}
-		for _, sub := range []struct {
-			kind  string
-			names []string
-		}{{"Consequences", consequencesNames}, {"Confirmation", confirmationNames}} {
+		for _, sub := range expected {
 			if !matchesName(h.plain, sub.names) {
 				continue
 			}
 			effect := "its content is not included in the instructions"
-			if i > di && i < spanEnd {
-				effect = "its content is included as part of the decision, not as " + sub.kind
+			for _, r := range ranges {
+				if IsCore(r.id) && h.first >= r.start && h.first < r.end {
+					part := "the decision"
+					if r.id == SectionConsequences {
+						part = "Consequences"
+					}
+					if r.id == SectionConfirmation {
+						part = "Confirmation"
+					}
+					effect = fmt.Sprintf("its content is included as part of %s, not as %s", part, sub.kind)
+					break
+				}
 			}
 			doc.structural = append(doc.structural, Diagnostic{Code: "misplaced-subsection", Severity: Warning, Source: source,
 				Line: docLine(h.first),
 				Message: fmt.Sprintf("'%s %s' is not a '### %s' subsection of '## %s'; %s",
-					strings.Repeat("#", h.level), h.raw, sub.names[0], decisionNames[0], effect)})
+					strings.Repeat("#", h.level), h.raw, sub.name, decisionNames[0], effect)})
+			break
 		}
 	}
 

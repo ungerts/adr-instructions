@@ -75,6 +75,13 @@ type Sections struct {
 	// ChosenOption lists the expected prefixes of the Decision Outcome lead;
 	// an empty list disables the missing-chosen-option check.
 	ChosenOption []string `yaml:"chosenOption"`
+	// ConsequenceParts lists the names of H3 subsections of Decision Outcome
+	// that hold part of the consequences (MADR 2.x); an empty list disables
+	// them.
+	ConsequenceParts []string `yaml:"consequenceParts"`
+	// DecisionOutcomeSubsections is "ignore" (default) or "include": what
+	// happens with unknown H3 subsections of Decision Outcome.
+	DecisionOutcomeSubsections *string `yaml:"decisionOutcomeSubsections"`
 
 	// Names of the additional H2 sections that views can select.
 	Context                  []string `yaml:"context"`
@@ -257,6 +264,11 @@ func (f File) validate() error {
 				return fmt.Errorf("sections.%s: must not be empty", list.id)
 			}
 		}
+		if m := s.DecisionOutcomeSubsections; m != nil {
+			if _, err := madr.ParseSubsectionMode(*m); err != nil {
+				return fmt.Errorf("sections.decisionOutcomeSubsections: %w", err)
+			}
+		}
 		if err := f.sectionOptions().Validate(); err != nil {
 			return fmt.Errorf("sections: %w", err)
 		}
@@ -351,6 +363,12 @@ func (f File) sectionOptions() madr.Options {
 		Consequences:    f.Sections.Consequences,
 		Confirmation:    f.Sections.Confirmation,
 		ChosenOption:    f.Sections.ChosenOption,
+	}
+	if f.Sections.ConsequenceParts != nil {
+		o.ConsequenceParts = f.Sections.ConsequenceParts
+	}
+	if m := f.Sections.DecisionOutcomeSubsections; m != nil {
+		o.Subsections, _ = madr.ParseSubsectionMode(*m) // validated by Parse
 	}
 	for _, list := range f.Sections.additional() {
 		if list.names != nil {
