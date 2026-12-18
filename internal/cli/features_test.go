@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -79,6 +80,7 @@ func TestDiagnosticsFormats(t *testing.T) {
 	for _, want := range []string{
 		"::notice file=docs/decisions/0003-custom.md,title=custom-status::ADR has non-standard status \"in review, 50%25\" and is included because non-accepted ADRs are included",
 		"::warning file=docs/decisions/0003-custom.md,line=8,title=relative-link::",
+		"::notice file=docs/decisions/0003-custom.md,line=6,title=missing-chosen-option::",
 	} {
 		if !strings.Contains(r.stderr, want) {
 			t.Errorf("missing %q in:\n%s", want, r.stderr)
@@ -87,7 +89,7 @@ func TestDiagnosticsFormats(t *testing.T) {
 
 	r = run(t, nil, "validate", "--root", root, "--include-non-accepted", "--diagnostics-format", "json")
 	assertCode(t, r, 0)
-	var n int
+	var codes []string
 	for _, line := range strings.Split(r.stderr, "\n") {
 		if !strings.HasPrefix(line, "{") {
 			continue
@@ -96,13 +98,16 @@ func TestDiagnosticsFormats(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &d); err != nil {
 			t.Fatalf("%v: %q", err, line)
 		}
-		if d.Source != "docs/decisions/0003-custom.md" {
-			t.Errorf("diagnostic %+v", d)
-		}
-		n++
+		codes = append(codes, d.Source+" "+d.Code)
 	}
-	if n != 2 {
-		t.Errorf("got %d JSON diagnostics:\n%s", n, r.stderr)
+	want := []string{
+		"docs/decisions/0003-custom.md custom-status",
+		"docs/decisions/0003-custom.md missing-chosen-option",
+		"docs/decisions/0003-custom.md relative-link",
+		"docs/decisions/events/0002-use-kafka.md missing-chosen-option",
+	}
+	if !reflect.DeepEqual(codes, want) {
+		t.Errorf("JSON diagnostics %q, want %q:\n%s", codes, want, r.stderr)
 	}
 	assertCode(t, run(t, nil, "validate", "--root", root, "--diagnostics-format", "xml"), ExitError)
 }

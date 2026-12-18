@@ -40,6 +40,12 @@ type Options struct {
 	DecisionOutcome []string
 	Consequences    []string
 	Confirmation    []string
+
+	// ChosenOption lists the prefixes with which the lead text of Decision
+	// Outcome is expected to start (MADR: `Chosen option: "…", because …`).
+	// nil means DefaultChosenOptionPrefixes; an empty, non-nil list disables
+	// the missing-chosen-option check.
+	ChosenOption []string
 }
 
 // Default section names.
@@ -48,6 +54,17 @@ const (
 	DefaultConsequences    = "Consequences"
 	DefaultConfirmation    = "Confirmation"
 )
+
+// DefaultChosenOptionPrefixes are the prefixes accepted for the chosen option
+// when Options.ChosenOption is nil.
+var DefaultChosenOptionPrefixes = []string{"Chosen option", "Chosen alternative", "Selected option"}
+
+func (o Options) chosenOptionPrefixes() []string {
+	if o.ChosenOption == nil {
+		return DefaultChosenOptionPrefixes
+	}
+	return o.ChosenOption
+}
 
 func (o Options) names() (decision, consequences, confirmation []string) {
 	pick := func(names []string, def string) []string {
@@ -78,6 +95,11 @@ func (o Options) Validate() error {
 				return fmt.Errorf("section name %q is used for both %s and %s", name, other, group.section)
 			}
 			seen[n] = group.section
+		}
+	}
+	for _, prefix := range o.ChosenOption {
+		if normalizeHeading(prefix) == "" {
+			return fmt.Errorf("chosenOption: prefixes must not be empty")
 		}
 	}
 	return nil

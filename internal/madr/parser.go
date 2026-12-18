@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/yuin/goldmark"
@@ -57,7 +58,11 @@ type block struct {
 //   - Selected content is sliced from the source by line range, with leading
 //     and trailing blank lines removed. It is never re-rendered.
 //   - Relative links and level-4 headings in selected content are recorded in
-//     ADR.Findings as warnings.
+//     ADR.Findings as warnings, as are Consequences and Confirmation headings
+//     that are not H3s inside Decision Outcome (misplaced-subsection). A
+//     Decision Outcome whose lead does not start with a chosen-option prefix
+//     is recorded as info (missing-chosen-option). Findings are ordered by
+//     line.
 func Parse(source string, content []byte, opts Options) (ADR, []Diagnostic) {
 	adr := ADR{Source: source}
 	fail := func(code string, line int, msg string) (ADR, []Diagnostic) {
@@ -160,7 +165,68 @@ func Parse(source string, content []byte, opts Options) (ADR, []Diagnostic) {
 		}
 	}
 
+	// Consequences and Confirmation headings that are not H3s inside
+	// Decision Outcome are not selected as such.
+	for i, h := range headings {
+		if h.level == 3 && i > di && i < spanEnd {
+			continue
+		}
+		for _, sub := range []struct {
+			kind  string
+			names []string
+		}{{"Consequences", consequencesNames}, {"Confirmation", confirmationNames}} {
+			if !matchesName(h.plain, sub.names) {
+				continue
+			}
+			effect := "its content is not included in the instructions"
+			if i > di && i < spanEnd {
+				effect = "its content is included as part of the decision, not as " + sub.kind
+			}
+			adr.Findings = append(adr.Findings, Diagnostic{Code: "misplaced-subsection", Severity: Warning, Source: source,
+				Line: docLine(h.first),
+				Message: fmt.Sprintf("'%s %s' is not a '### %s' subsection of '## %s'; %s",
+					strings.Repeat("#", h.level), h.raw, sub.names[0], decisionNames[0], effect)})
+		}
+	}
+
+	if prefixes := opts.chosenOptionPrefixes(); len(prefixes) > 0 &&
+		(adr.Decision != "" || adr.Consequences != "" || adr.Confirmation != "") &&
+		!startsWithChosenOption(blocks, ranges[0].start, ranges[0].end, body, prefixes) {
+		adr.Findings = append(adr.Findings, Diagnostic{Code: "missing-chosen-option", Severity: Info, Source: source,
+			Line: docLine(headings[di].first),
+			Message: fmt.Sprintf("'## %s' does not start with %q; state the chosen option first so that agents see the decision itself",
+				decisionNames[0], prefixes[0]+": …")})
+	}
+
+	sort.SliceStable(adr.Findings, func(i, j int) bool { return adr.Findings[i].Line < adr.Findings[j].Line })
 	return adr, nil
+}
+
+// startsWithChosenOption reports whether the first top-level block in the
+// body line range [start, end) is a paragraph whose text starts with one of
+// prefixes, compared case-insensitively with collapsed whitespace and inline
+// markup ignored. The prefix must end at a word boundary.
+func startsWithChosenOption(blocks []block, start, end int, body []byte, prefixes []string) bool {
+	for _, b := range blocks {
+		if b.line < start || b.line >= end {
+			continue
+		}
+		p, ok := b.node.(*ast.Paragraph)
+		if !ok {
+			return false
+		}
+		text := normalizeHeading(plainText(p, body))
+		for _, prefix := range prefixes {
+			n := normalizeHeading(prefix)
+			if rest, found := strings.CutPrefix(text, n); found {
+				if r, _ := utf8.DecodeRuneInString(rest); rest == "" || !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return false
 }
 
 // contentFindings reports level-4 headings and relative link destinations in

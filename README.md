@@ -283,6 +283,15 @@ Parsing rules:
 - A level-4 heading at the top level of selected content is reported as a
   `heading-level-conflict` warning, because it has the same level as the
   generated `#### Decision` headings.
+- A `Consequences` or `Confirmation` heading that is not a `###` inside
+  Decision Outcome (for example `## Consequences` as a sibling section, or
+  `#### Consequences` inside it) is reported as a `misplaced-subsection`
+  warning. Its content is either ignored or projected as part of the decision.
+- If the first paragraph of Decision Outcome does not start with a
+  chosen-option prefix (`Chosen option`, `Chosen alternative` or
+  `Selected option`; configurable with `sections.chosenOption`), it is
+  reported as `missing-chosen-option` info. Inline markup is ignored, so
+  `**Chosen option**: …` matches.
 - Frontmatter starts only when the first line is `---` and ends at the next `---`
   or `...` line. It is parsed as YAML. Extra properties are ignored.
 
@@ -345,11 +354,13 @@ text.
 | `empty-decision-outcome` | warning | included ADR whose Decision Outcome, Consequences and Confirmation are all empty |
 | `relative-link` | warning | selected content of an included ADR contains a relative link or image, which is copied unchanged |
 | `heading-level-conflict` | warning | selected content of an included ADR contains a top-level `####` heading |
+| `misplaced-subsection` | warning | included ADR has a `Consequences` or `Confirmation` heading that is not a `###` inside Decision Outcome |
 | `unknown-status` | warning | unrecognised status, excluded |
 | `duplicate-identifier` | warning | several files share the leading digits of their file name |
 | `duplicate-title` | warning | several ADRs share a title (case-insensitive) |
 | `line-threshold-exceeded` | warning | generated content exceeds a target's line threshold (`generate`, `check`) |
 | `no-status` | info | included ADR without status |
+| `missing-chosen-option` | info | Decision Outcome of an included ADR does not start with a chosen-option prefix |
 | `custom-status` | info | unrecognised status included through `acceptedStatuses` or `--include-non-accepted` |
 | `status-excluded` | info | `extract` only: the ADR is excluded by its status |
 | `overlapping-copilot-instructions` | info | `github-copilot` and `agents-md` are both configured (`generate`, `check`) |
@@ -370,6 +381,29 @@ Rules:
   mode) and `check`.
 - No ADR files found is an error unless `--allow-empty` is set. A missing
   source directory is always an error.
+
+### Scope and madrlint
+
+Validation covers only what affects the projection: structure the tool reads,
+content that changes meaning when copied, and collection-level ambiguity. It is
+not a MADR template linter. For template and style conformance, run
+[madrlint](https://github.com/adr/madrlint) alongside (see
+[CI/CD integration](#cicd-integration)).
+
+| madrlint rule | adr-instructions |
+|---|---|
+| MADR01 mandatory sections | `missing-h1`, `missing-decision-outcome`; other sections are not checked |
+| MADR02 empty sections | `empty-decision-outcome` only |
+| MADR03/04 chosen option and rationale | `missing-chosen-option` (info; the rationale is not checked) |
+| MADR05/06 heading levels | `heading-level-conflict` for selected content only |
+| MADR07 Consequences/Confirmation inside Decision Outcome | `misplaced-subsection` |
+| MADR08 section order | not checked |
+| MADR11 reachable web links | not checked (the tool works offline) |
+| MADR12 valid local links | `relative-link` (reported because they are copied unchanged; existence is not checked) |
+| MADR21 front matter | `malformed-frontmatter` for invalid YAML and the properties the tool reads; no yamllint style rules |
+| MADR31 list style | not checked |
+| MADR41/43 numbering | `duplicate-identifier`; gaps and start number are not checked |
+| MADR42/44 directory contents, file names | not checked (see `include` and `exclude`) |
 
 ## Generated Markdown
 
@@ -608,6 +642,8 @@ sections:
   decisionOutcome: ["Decision Outcome", "Entscheidung"]
   consequences: ["Consequences", "Konsequenzen"]
   confirmation: ["Confirmation", "Bestätigung"]
+  # Expected start of Decision Outcome; [] disables missing-chosen-option
+  chosenOption: ["Chosen option", "Gewählte Option"]
 ```
 
 | Key | Flag | Default |
@@ -629,8 +665,11 @@ sections:
 | `sections.decisionOutcome` | — | `["Decision Outcome"]` |
 | `sections.consequences` | — | `["Consequences"]` |
 | `sections.confirmation` | — | `["Confirmation"]` |
+| `sections.chosenOption` | — | `["Chosen option", "Chosen alternative", "Selected option"]` |
 
 Section names must not be empty, and one name cannot be used for two sections.
+`sections.chosenOption` may be an empty list, which disables the
+`missing-chosen-option` check, but its entries must not be empty.
 Error messages name the first configured name.
 
 - Precedence: explicitly supplied flags, then the configuration file, then the
@@ -676,7 +715,14 @@ signal, for example `SIGPIPE`, reports a shell-specific status.
 - run: go install github.com/ungerts/adr-instructions/cmd/adr-instructions@latest
 - run: adr-instructions validate --fail-on-warnings --diagnostics-format github
 - run: adr-instructions check --target agents-md --target claude-code --show-diff --diagnostics-format github
+# Optional: MADR template and style conformance with madrlint (needs JBang)
+- run: jbang madrlint@adr/madrlint docs/decisions -n 11 --output-format github-actions
 ```
+
+`adr-instructions validate` checks what the projection needs (see
+[Scope and madrlint](#scope-and-madrlint)). madrlint checks template
+conformance such as section order, list style and file names. `-n 11` turns
+off its online link check, and it exits 1 on violations.
 
 `check` exits 2 on drift. Run `adr-instructions generate` locally and commit the
 result. `--show-diff` prints a unified diff per stale target to stderr, capped
@@ -763,7 +809,7 @@ first two and the status-line and empty-collection differences):
 | Line ending of managed file | file text normalised and re-joined | bytes outside the managed section preserved exactly |
 | Empty collection | header only | header plus "No architecture decisions are currently included." |
 | No ADRs | `failOnNoAdrs=false` skips generation | error, or instructions saying that no decisions are included with `--allow-empty` |
-| Extra | — | JSON output, stdin/stdout modes, `extract`, `validate`, marker-injection and symlink checks, more targets, metadata, configurable section names |
+| Extra | — | JSON output, stdin/stdout modes, `extract`, `validate`, marker-injection and symlink checks, more targets, metadata, configurable section names, `misplaced-subsection` and `missing-chosen-option` diagnostics |
 
 Byte-for-byte compatibility of whole files is claimed only for the managed
 section with `--compat maven`. Bytes outside the managed section are preserved

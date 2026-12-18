@@ -61,6 +61,9 @@ type Sections struct {
 	DecisionOutcome []string `yaml:"decisionOutcome"`
 	Consequences    []string `yaml:"consequences"`
 	Confirmation    []string `yaml:"confirmation"`
+	// ChosenOption lists the expected prefixes of the Decision Outcome lead;
+	// an empty list disables the missing-chosen-option check.
+	ChosenOption []string `yaml:"chosenOption"`
 }
 
 // Settings is the resolved configuration.
@@ -218,6 +221,7 @@ func (f File) sectionOptions() madr.Options {
 		DecisionOutcome: f.Sections.DecisionOutcome,
 		Consequences:    f.Sections.Consequences,
 		Confirmation:    f.Sections.Confirmation,
+		ChosenOption:    f.Sections.ChosenOption,
 	}
 }
 

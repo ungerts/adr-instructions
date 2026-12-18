@@ -328,7 +328,10 @@ func TestParseContentFindings(t *testing.T) {
 		"See [ADR 2](0002-x.md), [web](https://example.com), [anchor](#a), [root](/abs.md), [mail](mailto:a@b.c).\n\n" +
 		"#### Detail\n\n- ![diagram](img/d.png)\n\n" +
 		"### Consequences\n\n> [ref][r]\n\n[r]: ../other.md\n\n##### Deep\n\n## Next\n\n[outside](x.md)\n"
-	adr := mustParse(t, doc)
+	adr, diags := Parse("docs/decisions/0001.md", []byte(doc), Options{ChosenOption: []string{}})
+	if HasErrors(diags) {
+		t.Fatal(diags)
+	}
 	var got []string
 	for _, f := range adr.Findings {
 		got = append(got, fmt.Sprintf("%d %s", f.Line, f.Code))
@@ -378,5 +381,96 @@ func TestOptionsValidate(t *testing.T) {
 	}
 	if err := (Options{Consequences: []string{"Decision  outcome"}}).Validate(); err == nil {
 		t.Error("overlapping name accepted")
+	}
+	if err := (Options{ChosenOption: []string{"Chosen option", " "}}).Validate(); err == nil {
+		t.Error("empty chosen-option prefix accepted")
+	}
+	if err := (Options{ChosenOption: []string{}}).Validate(); err != nil {
+		t.Error(err)
+	}
+}
+
+func findingCodes(adr ADR, code string) []string {
+	var got []string
+	for _, f := range adr.Findings {
+		if f.Code == code {
+			got = append(got, fmt.Sprintf("%d %s", f.Line, f.Severity))
+		}
+	}
+	return got
+}
+
+func TestParseMisplacedSubsection(t *testing.T) {
+	tests := []struct {
+		name string
+		doc  string
+		opts Options
+		want []string
+	}{
+		{"correct", "# T\n\n## Decision Outcome\n\nx\n\n### Consequences\n\nc\n\n### Confirmation\n\nf\n", Options{}, nil},
+		{"sibling H2", "# T\n\n## Decision Outcome\n\nx\n\n## Consequences\n\nc\n", Options{}, []string{"7 warning"}},
+		{"H3 under other section", "# T\n\n## Context\n\n### Confirmation\n\nf\n\n## Decision Outcome\n\nx\n", Options{}, []string{"5 warning"}},
+		{"H4 inside", "# T\n\n## Decision Outcome\n\nx\n\n#### Consequences\n\nc\n", Options{}, []string{"7 warning"}},
+		{"in code block", "# T\n\n## Decision Outcome\n\nx\n\n```\n## Consequences\n```\n", Options{}, nil},
+		{"configured names", "# T\n\n## Entscheidung\n\nx\n\n## Konsequenzen\n\nc\n\n## Consequences\n",
+			Options{DecisionOutcome: []string{"Entscheidung"}, Consequences: []string{"Konsequenzen"}}, []string{"7 warning"}},
+	}
+	for _, tt := range tests {
+		adr, diags := Parse("x.md", []byte(tt.doc), tt.opts)
+		if HasErrors(diags) {
+			t.Fatalf("%s: %v", tt.name, diags)
+		}
+		if got := findingCodes(adr, "misplaced-subsection"); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s: got %q, want %q\n%v", tt.name, got, tt.want, adr.Findings)
+		}
+	}
+	adr := mustParse(t, "# T\n\n## Decision Outcome\n\nChosen option: x\n\n## *Consequences*\n\n#### Confirmation\n")
+	adr2 := mustParse(t, "# T\n\n## Decision Outcome\n\nChosen option: x\n\n#### Confirmation\n")
+	if f := adr.Findings; len(f) != 2 ||
+		f[0].Message != "'## *Consequences*' is not a '### Consequences' subsection of '## Decision Outcome'; its content is not included in the instructions" ||
+		f[1].Message != "'#### Confirmation' is not a '### Confirmation' subsection of '## Decision Outcome'; its content is not included in the instructions" {
+		t.Errorf("messages: %v", f)
+	}
+	// Inside Decision Outcome, the level-4 heading is also a heading-level-conflict.
+	if len(adr2.Findings) != 2 || adr2.Findings[0].Code != "heading-level-conflict" || adr2.Findings[1].Message != "'#### Confirmation' is not a '### Confirmation' subsection of '## Decision Outcome'; its content is included as part of the decision, not as Confirmation" {
+		t.Errorf("inside message: %v", adr2.Findings)
+	}
+}
+
+func TestParseChosenOption(t *testing.T) {
+	tests := []struct {
+		name    string
+		lead    string
+		opts    Options
+		missing bool
+	}{
+		{"template", "Chosen option: \"X\", because y.", Options{}, false},
+		{"emphasis", "**Chosen option**: X", Options{}, false},
+		{"case and spaces", "chosen   OPTION: X", Options{}, false},
+		{"alternative prefix", "Selected option: X", Options{}, false},
+		{"free text", "We use X.", Options{}, true},
+		{"word continues", "Chosen optionality: X", Options{}, true},
+		{"list first", "- Chosen option: X", Options{}, true},
+		{"disabled", "We use X.", Options{ChosenOption: []string{}}, false},
+		{"configured", "Gewählte Option: X, weil y.", Options{ChosenOption: []string{"Gewählte Option"}}, false},
+		{"configured replaces default", "Chosen option: X", Options{ChosenOption: []string{"Gewählte Option"}}, true},
+	}
+	for _, tt := range tests {
+		doc := "# T\n\n## Decision Outcome\n\n" + tt.lead + "\n"
+		adr, diags := Parse("x.md", []byte(doc), tt.opts)
+		if HasErrors(diags) {
+			t.Fatalf("%s: %v", tt.name, diags)
+		}
+		got := findingCodes(adr, "missing-chosen-option")
+		if tt.missing != (len(got) == 1) || len(got) > 1 || tt.missing && got[0] != "3 info" {
+			t.Errorf("%s: got %q, missing=%v", tt.name, got, tt.missing)
+		}
+	}
+	if got := findingCodes(mustParse(t, "# T\n\n## Decision Outcome\n"), "missing-chosen-option"); got != nil {
+		t.Errorf("empty outcome reported: %q", got)
+	}
+	adr := mustParse(t, "# T\n\n## Decision Outcome\n\n### Consequences\n\nc\n")
+	if got := findingCodes(adr, "missing-chosen-option"); len(got) != 1 {
+		t.Errorf("empty lead with consequences: %q", got)
 	}
 }

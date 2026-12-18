@@ -87,6 +87,15 @@ darunter beschreibt, wie.
 18. **Benchmark für große ADR-Sammlungen**, zum Beispiel 1000 Dateien, damit
     spätere Änderungen die Laufzeit nicht unbemerkt verschlechtern.
 
+## Validierung
+
+19. **Abgleich mit madrlint.** Nur die Regeln übernehmen, die die Projektion
+    betreffen. Template- und Stilregeln bleiben bei madrlint.
+    **[erledigt]** `misplaced-subsection` (Warnung, nach MADR07) und
+    `missing-chosen-option` (Info, nach MADR03, Präfixe über
+    `sections.chosenOption` konfigurierbar). Das README enthält eine
+    Zuordnungstabelle und einen madrlint-Schritt im CI-Beispiel.
+
 ## Bewusst nicht vorgeschlagen
 
 KI-Zusammenfassungen, ein MCP-Server und pfadbezogene Anweisungen. Die

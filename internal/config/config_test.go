@@ -146,6 +146,23 @@ sections:
 	}
 }
 
+func TestParseChosenOption(t *testing.T) {
+	for data, want := range map[string][]string{
+		"sections: {consequences: [K]}\n":                   nil,
+		"sections: {chosenOption: []}\n":                    {},
+		"sections: {chosenOption: [\"Gewählte Option\"]}\n": {"Gewählte Option"},
+	} {
+		f, err := Parse([]byte(data))
+		if err != nil {
+			t.Fatalf("%q: %v", data, err)
+		}
+		got := f.Resolve().Sections.ChosenOption
+		if !reflect.DeepEqual(got, want) || (got == nil) != (want == nil) {
+			t.Errorf("%q: got %#v, want %#v", data, got, want)
+		}
+	}
+}
+
 func TestParseRejectsInvalidNewKeys(t *testing.T) {
 	tests := map[string]string{
 		"unknown compatibility":      "compatibility: gradle\n",
@@ -157,6 +174,7 @@ func TestParseRejectsInvalidNewKeys(t *testing.T) {
 		"empty section name":         "sections: {consequences: ['']}\n",
 		"section name used twice":    "sections: {consequences: [Confirmation]}\n",
 		"unknown section key":        "sections: {context: [x]}\n",
+		"empty chosen-option prefix": "sections: {chosenOption: [' ']}\n",
 		"show metadata wrong type":   "showMetadata: sometimes\n",
 	}
 	for name, data := range tests {
