@@ -33,6 +33,8 @@ type options struct {
 	writeMode          string
 	overwrite          bool
 	dryRun, showDiff   bool
+	compat             string
+	showMetadata       bool
 }
 
 func (o *options) addRootFlags(cmd *cobra.Command) {
@@ -69,11 +71,17 @@ func (o *options) addFailOnWarningsFlag(cmd *cobra.Command) {
 
 func (o *options) addTargetFlags(cmd *cobra.Command) {
 	cmd.Flags().StringArrayVar(&o.targets, "target", nil,
-		"instruction target: "+strings.Join(instructions.TargetIDs(), ", ")+" (repeatable; default "+instructions.DefaultTargetID+")")
+		"instruction target: "+strings.Join(instructions.TargetIDs(nil), ", ")+" or a configured custom target (repeatable; default "+instructions.DefaultTargetID+")")
 }
 
 func (o *options) addWriteModeFlag(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&o.writeMode, "write-mode", "", "managed-section (default) or replace-file")
+}
+
+func (o *options) addRenderFlags(cmd *cobra.Command) {
+	f := cmd.Flags()
+	f.StringVar(&o.compat, "compat", "", "output compatibility: default or maven (format of adr-instructions-maven-plugin)")
+	f.BoolVar(&o.showMetadata, "show-metadata", false, "render the frontmatter date and decision makers in Markdown output")
 }
 
 func (o *options) addFormatFlag(cmd *cobra.Command) {
@@ -137,6 +145,13 @@ func (o *options) settings(cmd *cobra.Command) (root string, s config.Settings, 
 		}
 		s.Exclude = o.exclude
 	}
+	if changed("compat") {
+		style, err := instructions.ParseStyle(o.compat)
+		if err != nil {
+			return "", s, usageError("--compat: %v", err)
+		}
+		s.Style = style
+	}
 	if changed("write-mode") {
 		mode, err := instructions.ParseWriteMode(o.writeMode)
 		if err != nil {
@@ -154,6 +169,7 @@ func (o *options) settings(cmd *cobra.Command) (root string, s config.Settings, 
 		{"allow-empty", o.allowEmpty, &s.AllowEmpty},
 		{"initialize-managed-section", o.initialize, &s.InitializeManagedSection},
 		{"overwrite-existing-file", o.overwrite, &s.OverwriteExistingFile},
+		{"show-metadata", o.showMetadata, &s.ShowMetadata},
 	} {
 		if changed(b.flag) {
 			*b.dst = b.src
@@ -192,4 +208,18 @@ func (o *options) stdinSourceName(cmd *cobra.Command, readsStdin bool) (string, 
 
 func policy(s config.Settings) madr.Policy {
 	return madr.Policy{AcceptedStatuses: s.AcceptedStatuses, IncludeNonAccepted: s.IncludeNonAccepted}
+}
+
+func renderOptions(s config.Settings) instructions.RenderOptions {
+	return instructions.RenderOptions{ShowAllStatuses: s.IncludeNonAccepted, ShowMetadata: s.ShowMetadata, Style: s.Style}
+}
+
+func applyOptions(s config.Settings, t instructions.Target) instructions.ApplyOptions {
+	return instructions.ApplyOptions{
+		Mode:                     s.WriteMode,
+		Style:                    s.Style,
+		InitializeManagedSection: s.InitializeManagedSection,
+		OverwriteExistingFile:    s.OverwriteExistingFile,
+		NewFilePrefix:            t.NewFilePrefix,
+	}
 }

@@ -2,6 +2,8 @@ package madr
 
 import (
 	"bytes"
+	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -9,13 +11,6 @@ import (
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
-)
-
-// Section names, compared after normalisation (see normalizeHeading).
-const (
-	decisionOutcomeHeading = "decision outcome"
-	consequencesHeading    = "consequences"
-	confirmationHeading    = "confirmation"
 )
 
 var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
@@ -33,12 +28,19 @@ type heading struct {
 	first, last int
 }
 
+// block is a top-level block of the body with its first line.
+type block struct {
+	node ast.Node
+	line int
+}
+
 // Parse parses one MADR document. source identifies the document in the
-// result and in diagnostics; it is metadata only.
+// result and in diagnostics; it is metadata only. opts selects the accepted
+// section names; the zero value uses the English MADR names.
 //
 // The returned diagnostics contain errors when the document cannot be
 // projected safely (invalid UTF-8, malformed frontmatter, missing or empty H1,
-// missing or duplicated "Decision Outcome", duplicated subsections). Callers
+// missing or duplicated Decision Outcome, duplicated subsections). Callers
 // must not use the ADR when HasErrors reports true.
 //
 // Processing rules:
@@ -54,11 +56,14 @@ type heading struct {
 //     of level 1-3. Headings of level 4-6 are kept as nested content.
 //   - Selected content is sliced from the source by line range, with leading
 //     and trailing blank lines removed. It is never re-rendered.
-func Parse(source string, content []byte) (ADR, []Diagnostic) {
+//   - Relative links and level-4 headings in selected content are recorded in
+//     ADR.Findings as warnings.
+func Parse(source string, content []byte, opts Options) (ADR, []Diagnostic) {
 	adr := ADR{Source: source}
 	fail := func(code string, line int, msg string) (ADR, []Diagnostic) {
 		return adr, []Diagnostic{{Code: code, Severity: Error, Source: source, Line: line, Message: msg}}
 	}
+	decisionNames, consequencesNames, confirmationNames := opts.names()
 
 	content = bytes.TrimPrefix(content, utf8BOM)
 	if !utf8.Valid(content) {
@@ -70,10 +75,13 @@ func Parse(source string, content []byte) (ADR, []Diagnostic) {
 	if err != nil {
 		return fail("malformed-frontmatter", 1, err.Error())
 	}
-	adr.Status = ParseStatus(fm.status)
+	adr.Status = ParseStatus(fm.meta.status)
+	adr.Date = fm.meta.date
+	adr.DecisionMakers = fm.meta.decisionMakers
 
+	body := []byte(fm.body)
 	lines := strings.Split(fm.body, "\n")
-	headings := findHeadings([]byte(fm.body))
+	headings, blocks := parseBody(body)
 	docLine := func(bodyIndex int) int { return fm.bodyLine + bodyIndex + 1 }
 
 	titleIndex := indexOf(headings, 0, len(headings), func(h heading) bool { return h.level == 1 })
@@ -88,16 +96,16 @@ func Parse(source string, content []byte) (ADR, []Diagnostic) {
 
 	var outcomes []int
 	for i, h := range headings {
-		if h.level == 2 && normalizeHeading(h.plain) == decisionOutcomeHeading {
+		if h.level == 2 && matchesName(h.plain, decisionNames) {
 			outcomes = append(outcomes, i)
 		}
 	}
 	switch {
 	case len(outcomes) == 0:
-		return fail("missing-decision-outcome", 0, "document has no '## Decision Outcome' section")
+		return fail("missing-decision-outcome", 0, fmt.Sprintf("document has no '## %s' section", decisionNames[0]))
 	case len(outcomes) > 1:
 		return fail("duplicate-decision-outcome", docLine(headings[outcomes[1]].first),
-			"document has more than one '## Decision Outcome' section")
+			fmt.Sprintf("document has more than one '## %s' section", decisionNames[0]))
 	}
 	di := outcomes[0]
 
@@ -116,35 +124,88 @@ func Parse(source string, content []byte) (ADR, []Diagnostic) {
 		return len(lines)
 	}
 
-	adr.Decision = slice(lines, headings[di].last+1, sectionEnd(di))
+	type lineRange struct{ start, end int }
+	ranges := []lineRange{{headings[di].last + 1, sectionEnd(di)}}
+	adr.Decision = slice(lines, ranges[0].start, ranges[0].end)
 
 	for _, sub := range []struct {
-		name string
-		dst  *string
+		names []string
+		dst   *string
 	}{
-		{consequencesHeading, &adr.Consequences},
-		{confirmationHeading, &adr.Confirmation},
+		{consequencesNames, &adr.Consequences},
+		{confirmationNames, &adr.Confirmation},
 	} {
 		var found []int
 		for i := di + 1; i < spanEnd; i++ {
-			if headings[i].level == 3 && normalizeHeading(headings[i].plain) == sub.name {
+			if headings[i].level == 3 && matchesName(headings[i].plain, sub.names) {
 				found = append(found, i)
 			}
 		}
 		if len(found) > 1 {
 			return fail("duplicate-subsection", docLine(headings[found[1]].first),
-				"'## Decision Outcome' contains more than one '### "+headingDisplayName(sub.name)+"' subsection")
+				fmt.Sprintf("'## %s' contains more than one '### %s' subsection", decisionNames[0], sub.names[0]))
 		}
 		if len(found) == 1 {
-			*sub.dst = slice(lines, headings[found[0]].last+1, sectionEnd(found[0]))
+			r := lineRange{headings[found[0]].last + 1, sectionEnd(found[0])}
+			ranges = append(ranges, r)
+			*sub.dst = slice(lines, r.start, r.end)
+		}
+	}
+
+	for _, b := range blocks {
+		for _, r := range ranges {
+			if b.line >= r.start && b.line < r.end {
+				adr.Findings = append(adr.Findings, contentFindings(b, body, source, docLine(b.line))...)
+			}
 		}
 	}
 
 	return adr, nil
 }
 
-// findHeadings returns the document-level headings of body in order.
-func findHeadings(body []byte) []heading {
+// contentFindings reports level-4 headings and relative link destinations in
+// one selected top-level block.
+func contentFindings(b block, body []byte, source string, line int) []Diagnostic {
+	var diags []Diagnostic
+	if h, ok := b.node.(*ast.Heading); ok && h.Level == 4 {
+		diags = append(diags, Diagnostic{Code: "heading-level-conflict", Severity: Warning, Source: source, Line: line,
+			Message: "selected content contains a level-4 heading, which appears at the same level as the generated '#### Decision' headings"})
+	}
+	_ = ast.Walk(b.node, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		var dest string
+		switch l := n.(type) {
+		case *ast.Link:
+			dest = string(l.Destination)
+		case *ast.Image:
+			dest = string(l.Destination)
+		default:
+			return ast.WalkContinue, nil
+		}
+		if isRelativeDestination(dest) {
+			diags = append(diags, Diagnostic{Code: "relative-link", Severity: Warning, Source: source, Line: line,
+				Message: fmt.Sprintf("selected content links to the relative path %q, which is copied unchanged and may not resolve from generated instruction files", dest)})
+		}
+		return ast.WalkContinue, nil
+	})
+	return diags
+}
+
+// isRelativeDestination reports whether a link destination is a relative
+// path: it has no URL scheme and does not start with '#' or '/'.
+func isRelativeDestination(dest string) bool {
+	if dest == "" || strings.HasPrefix(dest, "#") || strings.HasPrefix(dest, "/") {
+		return false
+	}
+	u, err := url.Parse(dest)
+	return err != nil || u.Scheme == ""
+}
+
+// parseBody returns the document-level headings and top-level blocks of body
+// in order.
+func parseBody(body []byte) ([]heading, []block) {
 	doc := goldmark.DefaultParser().Parse(text.NewReader(body))
 	lineStarts := []int{0}
 	for i, b := range body {
@@ -156,27 +217,29 @@ func findHeadings(body []byte) []heading {
 		return sort.Search(len(lineStarts), func(i int) bool { return lineStarts[i] > offset }) - 1
 	}
 
-	var result []heading
+	var headings []heading
+	var blocks []block
 	for n := doc.FirstChild(); n != nil; n = n.NextSibling() {
-		h, ok := n.(*ast.Heading)
-		if !ok {
-			continue
-		}
-		segs := h.Lines()
-		start := h.Pos()
+		segs := n.Lines()
+		start := n.Pos()
 		if start < 0 {
-			if segs.Len() == 0 {
+			if segs == nil || segs.Len() == 0 {
 				continue // no position information; cannot happen for parsed blocks
 			}
 			start = segs.At(0).Start
 		}
 		first := lineOf(start)
+		blocks = append(blocks, block{node: n, line: first})
+
+		h, ok := n.(*ast.Heading)
+		if !ok {
+			continue
+		}
 		last := first
 		if !isATXHeadingLine(lineText(body, lineStarts, first)) && segs.Len() > 0 {
 			// Setext heading: the underline follows the last text line.
 			last = lineOf(segs.At(segs.Len()-1).Start) + 1
 		}
-
 		var raw []string
 		for i := 0; i < segs.Len(); i++ {
 			seg := segs.At(i)
@@ -184,7 +247,7 @@ func findHeadings(body []byte) []heading {
 				raw = append(raw, v)
 			}
 		}
-		result = append(result, heading{
+		headings = append(headings, heading{
 			level: h.Level,
 			raw:   strings.Join(raw, " "),
 			plain: plainText(h, body),
@@ -192,7 +255,7 @@ func findHeadings(body []byte) []heading {
 			last:  last,
 		})
 	}
-	return result
+	return headings, blocks
 }
 
 func lineText(body []byte, lineStarts []int, line int) string {
@@ -269,12 +332,18 @@ func slice(lines []string, start, end int) string {
 	return strings.Join(lines[start:end], "\n")
 }
 
-func normalizeHeading(s string) string {
-	return strings.Join(strings.Fields(strings.ToLower(s)), " ")
+func matchesName(text string, names []string) bool {
+	n := normalizeHeading(text)
+	for _, name := range names {
+		if normalizeHeading(name) == n {
+			return true
+		}
+	}
+	return false
 }
 
-func headingDisplayName(name string) string {
-	return strings.ToUpper(name[:1]) + name[1:]
+func normalizeHeading(s string) string {
+	return strings.Join(strings.Fields(strings.ToLower(s)), " ")
 }
 
 func normalizeNewlines(s string) string {

@@ -31,17 +31,36 @@ const DefaultSource = "docs/decisions"
 // File mirrors the configuration file. Pointer and nil-slice fields
 // distinguish absent keys from explicit values.
 type File struct {
-	Source                   *string  `yaml:"source"`
-	Targets                  []string `yaml:"targets"`
-	AcceptedStatuses         []string `yaml:"acceptedStatuses"`
-	Include                  []string `yaml:"include"`
-	Exclude                  []string `yaml:"exclude"`
-	IncludeNonAccepted       *bool    `yaml:"includeNonAccepted"`
-	FailOnWarnings           *bool    `yaml:"failOnWarnings"`
-	AllowEmpty               *bool    `yaml:"allowEmpty"`
-	InitializeManagedSection *bool    `yaml:"initializeManagedSection"`
-	OverwriteExistingFile    *bool    `yaml:"overwriteExistingFile"`
-	WriteMode                *string  `yaml:"writeMode"`
+	Source                   *string        `yaml:"source"`
+	Targets                  []string       `yaml:"targets"`
+	AcceptedStatuses         []string       `yaml:"acceptedStatuses"`
+	Include                  []string       `yaml:"include"`
+	Exclude                  []string       `yaml:"exclude"`
+	IncludeNonAccepted       *bool          `yaml:"includeNonAccepted"`
+	FailOnWarnings           *bool          `yaml:"failOnWarnings"`
+	AllowEmpty               *bool          `yaml:"allowEmpty"`
+	InitializeManagedSection *bool          `yaml:"initializeManagedSection"`
+	OverwriteExistingFile    *bool          `yaml:"overwriteExistingFile"`
+	WriteMode                *string        `yaml:"writeMode"`
+	Compatibility            *string        `yaml:"compatibility"`
+	ShowMetadata             *bool          `yaml:"showMetadata"`
+	CustomTargets            []CustomTarget `yaml:"customTargets"`
+	Sections                 *Sections      `yaml:"sections"`
+}
+
+// CustomTarget defines an additional instruction file.
+type CustomTarget struct {
+	ID        string `yaml:"id"`
+	Path      string `yaml:"path"`
+	LineLimit int    `yaml:"lineLimit"`
+}
+
+// Sections lists accepted MADR section names; each list replaces the
+// English default.
+type Sections struct {
+	DecisionOutcome []string `yaml:"decisionOutcome"`
+	Consequences    []string `yaml:"consequences"`
+	Confirmation    []string `yaml:"confirmation"`
 }
 
 // Settings is the resolved configuration.
@@ -59,6 +78,10 @@ type Settings struct {
 	InitializeManagedSection bool
 	OverwriteExistingFile    bool
 	WriteMode                instructions.WriteMode
+	Style                    instructions.Style
+	ShowMetadata             bool
+	CustomTargets            []instructions.Target
+	Sections                 madr.Options
 }
 
 // Defaults returns the built-in settings.
@@ -125,11 +148,14 @@ func (f File) validate() error {
 			return fmt.Errorf("source: '-' (standard input) is only supported as a command-line argument")
 		}
 	}
+	if err := instructions.ValidateCustomTargets(f.customTargets()); err != nil {
+		return fmt.Errorf("customTargets: %w", err)
+	}
 	if f.Targets != nil {
 		if len(f.Targets) == 0 {
 			return fmt.Errorf("targets: must not be empty")
 		}
-		if _, err := instructions.ResolveTargets(f.Targets); err != nil {
+		if _, err := instructions.ResolveTargets(f.Targets, f.customTargets()); err != nil {
 			return fmt.Errorf("targets: %w", err)
 		}
 	}
@@ -154,7 +180,45 @@ func (f File) validate() error {
 			return fmt.Errorf("writeMode: %w", err)
 		}
 	}
+	if f.Compatibility != nil {
+		if _, err := instructions.ParseStyle(*f.Compatibility); err != nil {
+			return fmt.Errorf("compatibility: %w", err)
+		}
+	}
+	if f.Sections != nil {
+		s := f.Sections
+		for _, list := range []struct {
+			key   string
+			names []string
+		}{{"decisionOutcome", s.DecisionOutcome}, {"consequences", s.Consequences}, {"confirmation", s.Confirmation}} {
+			if list.names != nil && len(list.names) == 0 {
+				return fmt.Errorf("sections.%s: must not be empty", list.key)
+			}
+		}
+		if err := f.sectionOptions().Validate(); err != nil {
+			return fmt.Errorf("sections: %w", err)
+		}
+	}
 	return nil
+}
+
+func (f File) customTargets() []instructions.Target {
+	var targets []instructions.Target
+	for _, t := range f.CustomTargets {
+		targets = append(targets, instructions.Target{ID: t.ID, Path: t.Path, LineLimit: t.LineLimit})
+	}
+	return targets
+}
+
+func (f File) sectionOptions() madr.Options {
+	if f.Sections == nil {
+		return madr.Options{}
+	}
+	return madr.Options{
+		DecisionOutcome: f.Sections.DecisionOutcome,
+		Consequences:    f.Sections.Consequences,
+		Confirmation:    f.Sections.Confirmation,
+	}
 }
 
 // Resolve applies the file values on top of the defaults.
@@ -183,6 +247,12 @@ func (f File) Resolve() Settings {
 	if f.WriteMode != nil {
 		s.WriteMode, _ = instructions.ParseWriteMode(*f.WriteMode) // validated by Parse
 	}
+	if f.Compatibility != nil {
+		s.Style, _ = instructions.ParseStyle(*f.Compatibility) // validated by Parse
+	}
+	setBool(&s.ShowMetadata, f.ShowMetadata)
+	s.CustomTargets = f.customTargets()
+	s.Sections = f.sectionOptions()
 	return s
 }
 

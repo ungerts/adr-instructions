@@ -23,9 +23,10 @@ architecture instructions into the configured instruction files.
 By default only the managed section between
   <!-- adr-instructions:start -->
   <!-- adr-instructions:end -->
-is replaced; content outside it is preserved byte for byte. A file without
-markers is never modified unless --initialize-managed-section or
---overwrite-existing-file is given. Every target is validated before any file
+is replaced; content outside it is preserved byte for byte. A missing or
+empty file is created with a managed section. A file without markers is never
+modified unless --initialize-managed-section or --overwrite-existing-file is
+given. Every target is validated before any file
 is written, and unchanged files are not rewritten.
 
 --output - prints the canonical instructions (Markdown or JSON) to standard
@@ -52,6 +53,7 @@ instruction files, and prints which files would change without touching them.`,
 	o.addTargetFlags(cmd)
 	cmd.Flags().StringVar(&o.output, "output", "", `output file for a single target, or "-" for standard output`)
 	o.addFormatFlag(cmd)
+	o.addRenderFlags(cmd)
 	o.addStatusFlags(cmd)
 	o.addFailOnWarningsFlag(cmd)
 	cmd.Flags().BoolVar(&o.initialize, "initialize-managed-section", false, "append a managed section to existing files that have none")
@@ -96,12 +98,12 @@ func runGenerate(cmd *cobra.Command, o *options) error {
 		}
 	}
 
-	result := analyze(in, policy(s))
-	body := instructions.Markdown(result.included, instructions.RenderOptions{ShowAllStatuses: s.IncludeNonAccepted})
+	result := analyze(in, s)
+	body := instructions.Markdown(result.included, renderOptions(s))
 	if !stdoutMode {
-		result.diags = append(result.diags, targetDiagnostics(files, body, s.WriteMode)...)
+		result.diags = append(result.diags, targetDiagnostics(files, body, s)...)
 	}
-	reportDiagnostics(cmd.ErrOrStderr(), result.diags)
+	reportDiagnostics(cmd, result.diags)
 	if err := gate(result.diags, s.FailOnWarnings); err != nil {
 		return err
 	}
@@ -140,11 +142,6 @@ func (p pendingWrite) action() string {
 // anything, so that a managed-section problem in one target leaves all
 // targets untouched. It then writes changed files one by one.
 func writeTargets(cmd *cobra.Command, files []targetFile, body string, s config.Settings, dryRun bool) error {
-	opts := instructions.ApplyOptions{
-		Mode:                     s.WriteMode,
-		InitializeManagedSection: s.InitializeManagedSection,
-		OverwriteExistingFile:    s.OverwriteExistingFile,
-	}
 	stderr := cmd.ErrOrStderr()
 
 	var pending []pendingWrite
@@ -153,7 +150,7 @@ func writeTargets(cmd *cobra.Command, files []targetFile, body string, s config.
 		existing, err := repository.ReadExisting(f.path)
 		if err == nil {
 			var content []byte
-			content, err = instructions.Apply(existing, body, opts)
+			content, err = instructions.Apply(existing, body, applyOptions(s, f.target))
 			pending = append(pending, pendingWrite{file: f, existing: existing, content: content})
 		}
 		if err != nil {

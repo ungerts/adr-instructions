@@ -83,6 +83,19 @@ sed -i.bak 's/Chosen option: PostgreSQL./Chosen option: SQLite./' docs/decisions
 expect_code 2 "$bin" check --target agents-md
 pass "drift detection"
 
+set +e
+"$bin" check --target agents-md --target claude-code --format json --show-diff > ../report.json 2>/dev/null
+code=$?
+set -e
+[ "$code" -eq 2 ] || fail "check --format json exited $code"
+jq -e '.upToDate == false and ([.targets[].state] == ["stale", "stale"])' ../report.json >/dev/null || fail "JSON check report"
+jq -r '.targets[0].diff' ../report.json | grep -q '^+Chosen option: SQLite.$' || fail "JSON check diff"
+pass "JSON check report"
+
+"$bin" validate --diagnostics-format json 2>&1 >/dev/null | grep '^{' | jq -e 'select(.code == "unknown-status") | .severity == "warning"' >/dev/null || fail "JSON diagnostics"
+"$bin" validate --diagnostics-format github 2>&1 >/dev/null | grep -q '^::warning file=docs/decisions/0002-draft.md,title=unknown-status::' || fail "GitHub annotations"
+pass "diagnostics formats"
+
 printf '# Broken\n' > docs/decisions/0003-broken.md
 expect_code 1 "$bin" generate --output -
 [ -z "$("$bin" generate --output - 2>/dev/null || true)" ] || fail "partial output on validation failure"

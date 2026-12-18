@@ -64,7 +64,7 @@ func TestParseRejectsInvalidConfiguration(t *testing.T) {
 		"unknown key":          "sources: x\n",
 		"wrong type":           "failOnWarnings: maybe\n",
 		"empty targets":        "targets: []\n",
-		"unknown target":       "targets: [cursor]\n",
+		"unknown target":       "targets: [windsurf]\n",
 		"empty source":         "source: ''\n",
 		"stdin source":         "source: '-'\n",
 		"empty status":         "acceptedStatuses: ['']\n",
@@ -114,5 +114,54 @@ func TestLoad(t *testing.T) {
 	}
 	if _, _, err := Load(root, "custom.yaml"); err == nil || !strings.Contains(err.Error(), "custom.yaml") {
 		t.Errorf("invalid explicit config: %v", err)
+	}
+}
+
+func TestParseNewKeys(t *testing.T) {
+	f, err := Parse([]byte(`
+compatibility: maven
+showMetadata: true
+customTargets:
+  - id: my-agent
+    path: docs/AGENT.md
+    lineLimit: 300
+targets: [my-agent, cursor]
+sections:
+  decisionOutcome: ["Decision Outcome", "Entscheidung"]
+  consequences: ["Konsequenzen"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := f.Resolve()
+	if s.Style != instructions.StyleMaven || !s.ShowMetadata {
+		t.Errorf("style/metadata: %+v", s)
+	}
+	if !reflect.DeepEqual(s.CustomTargets, []instructions.Target{{ID: "my-agent", Path: "docs/AGENT.md", LineLimit: 300}}) {
+		t.Errorf("custom targets: %+v", s.CustomTargets)
+	}
+	if !reflect.DeepEqual(s.Sections.DecisionOutcome, []string{"Decision Outcome", "Entscheidung"}) ||
+		!reflect.DeepEqual(s.Sections.Consequences, []string{"Konsequenzen"}) || s.Sections.Confirmation != nil {
+		t.Errorf("sections: %+v", s.Sections)
+	}
+}
+
+func TestParseRejectsInvalidNewKeys(t *testing.T) {
+	tests := map[string]string{
+		"unknown compatibility":      "compatibility: gradle\n",
+		"custom target clashes":      "customTargets: [{id: agents-md, path: x.md}]\n",
+		"custom target unknown key":  "customTargets: [{id: a, path: x.md, prefix: y}]\n",
+		"custom target without path": "customTargets: [{id: a}]\n",
+		"undefined target":           "targets: [my-agent]\n",
+		"empty section list":         "sections: {consequences: []}\n",
+		"empty section name":         "sections: {consequences: ['']}\n",
+		"section name used twice":    "sections: {consequences: [Confirmation]}\n",
+		"unknown section key":        "sections: {context: [x]}\n",
+		"show metadata wrong type":   "showMetadata: sometimes\n",
+	}
+	for name, data := range tests {
+		if _, err := Parse([]byte(data)); err == nil {
+			t.Errorf("%s: accepted %q", name, data)
+		}
 	}
 }

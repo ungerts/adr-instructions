@@ -1,6 +1,8 @@
 package madr
 
 import (
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -50,7 +52,7 @@ Links.
 
 func mustParse(t *testing.T, doc string) ADR {
 	t.Helper()
-	adr, diags := Parse("docs/decisions/0001.md", []byte(doc))
+	adr, diags := Parse("docs/decisions/0001.md", []byte(doc), Options{})
 	if HasErrors(diags) {
 		t.Fatalf("unexpected diagnostics: %v", diags)
 	}
@@ -60,14 +62,16 @@ func mustParse(t *testing.T, doc string) ADR {
 func TestParseValidDocumentExtractsSelectedSections(t *testing.T) {
 	adr := mustParse(t, validADR)
 	want := ADR{
-		Title:        "Use PostgreSQL",
-		Status:       Status{Raw: "accepted", Class: StatusAccepted},
-		Source:       "docs/decisions/0001.md",
-		Decision:     "Chosen option: PostgreSQL.",
-		Consequences: "- Database migrations must be version controlled.\n- Integration tests must use PostgreSQL.",
-		Confirmation: "Database integration tests verify persistence behavior.",
+		Title:          "Use PostgreSQL",
+		Status:         Status{Raw: "accepted", Class: StatusAccepted},
+		Source:         "docs/decisions/0001.md",
+		Decision:       "Chosen option: PostgreSQL.",
+		Consequences:   "- Database migrations must be version controlled.\n- Integration tests must use PostgreSQL.",
+		Confirmation:   "Database integration tests verify persistence behavior.",
+		Date:           "2026-01-01",
+		DecisionMakers: []string{"Architecture Team"},
 	}
-	if adr != want {
+	if !reflect.DeepEqual(adr, want) {
 		t.Errorf("got  %#v\nwant %#v", adr, want)
 	}
 }
@@ -75,11 +79,11 @@ func TestParseValidDocumentExtractsSelectedSections(t *testing.T) {
 func TestParseCRLFAndBOMProduceSameResultAsLF(t *testing.T) {
 	lf := mustParse(t, validADR)
 	crlf := mustParse(t, "\xEF\xBB\xBF"+strings.ReplaceAll(validADR, "\n", "\r\n"))
-	if lf != crlf {
+	if !reflect.DeepEqual(lf, crlf) {
 		t.Errorf("CRLF+BOM result differs:\n%#v\n%#v", lf, crlf)
 	}
 	cr := mustParse(t, strings.ReplaceAll(validADR, "\n", "\r"))
-	if lf != cr {
+	if !reflect.DeepEqual(lf, cr) {
 		t.Errorf("CR result differs:\n%#v\n%#v", lf, cr)
 	}
 }
@@ -243,7 +247,7 @@ func TestParseErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, diags := Parse("x.md", []byte(tt.doc))
+			_, diags := Parse("x.md", []byte(tt.doc), Options{})
 			if len(diags) != 1 || diags[0].Code != tt.code || diags[0].Severity != Error || diags[0].Source != "x.md" {
 				t.Errorf("got %v, want one %s error", diags, tt.code)
 			}
@@ -253,7 +257,7 @@ func TestParseErrors(t *testing.T) {
 
 func TestParseErrorLineNumbersAccountForFrontmatter(t *testing.T) {
 	doc := "---\nstatus: accepted\n---\n\n# T\n\n## Decision Outcome\n\nx\n\n## Decision Outcome\n\ny\n"
-	_, diags := Parse("x.md", []byte(doc))
+	_, diags := Parse("x.md", []byte(doc), Options{})
 	if len(diags) != 1 || diags[0].Line != 11 {
 		t.Fatalf("got %v, want error on line 11", diags)
 	}
@@ -272,7 +276,7 @@ func FuzzParse(f *testing.F) {
 	f.Add([]byte("---\nstatus: &a [*a]\n---\n# x\n"))
 	f.Add([]byte("# \n## Decision Outcome\n```\n### Consequences"))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		adr, diags := Parse("fuzz.md", data)
+		adr, diags := Parse("fuzz.md", data, Options{})
 		if HasErrors(diags) {
 			return
 		}
@@ -288,4 +292,91 @@ func FuzzParse(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestParseMetadata(t *testing.T) {
+	tests := []struct {
+		doc    string
+		date   string
+		makers []string
+	}{
+		{"# T\n\n## Decision Outcome\n\nx\n", "", nil},
+		{"---\ndate: 2026-01-01\ndecision-makers: Alice, Bob\n---\n# T\n\n## Decision Outcome\n\nx\n", "2026-01-01", []string{"Alice, Bob"}},
+		{"---\nDate: \"01.02.2026\"\ndecision-makers:\n  - Alice\n  - Bob\n---\n# T\n\n## Decision Outcome\n\nx\n", "01.02.2026", []string{"Alice", "Bob"}},
+		{"---\ndecision-makers: []\n---\n# T\n\n## Decision Outcome\n\nx\n", "", nil},
+	}
+	for _, tt := range tests {
+		adr := mustParse(t, tt.doc)
+		if adr.Date != tt.date || !reflect.DeepEqual(adr.DecisionMakers, tt.makers) {
+			t.Errorf("%q: date=%q makers=%q", tt.doc, adr.Date, adr.DecisionMakers)
+		}
+	}
+	for _, bad := range []string{
+		"---\ndate: [1, 2]\n---\n# T\n\n## Decision Outcome\n\nx\n",
+		"---\ndecision-makers:\n  a: b\n---\n# T\n\n## Decision Outcome\n\nx\n",
+		"---\ndecision-makers: [[a]]\n---\n# T\n\n## Decision Outcome\n\nx\n",
+		"---\ndate: a\nDATE: b\n---\n# T\n\n## Decision Outcome\n\nx\n",
+	} {
+		if _, diags := Parse("x.md", []byte(bad), Options{}); len(diags) != 1 || diags[0].Code != "malformed-frontmatter" {
+			t.Errorf("%q: got %v", bad, diags)
+		}
+	}
+}
+
+func TestParseContentFindings(t *testing.T) {
+	doc := "# T\n\n## Context\n\n[ignored](../ctx.md)\n\n## Decision Outcome\n\n" +
+		"See [ADR 2](0002-x.md), [web](https://example.com), [anchor](#a), [root](/abs.md), [mail](mailto:a@b.c).\n\n" +
+		"#### Detail\n\n- ![diagram](img/d.png)\n\n" +
+		"### Consequences\n\n> [ref][r]\n\n[r]: ../other.md\n\n##### Deep\n\n## Next\n\n[outside](x.md)\n"
+	adr := mustParse(t, doc)
+	var got []string
+	for _, f := range adr.Findings {
+		got = append(got, fmt.Sprintf("%d %s", f.Line, f.Code))
+	}
+	want := []string{
+		"9 relative-link",
+		"11 heading-level-conflict",
+		"13 relative-link",
+		"17 relative-link",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("findings %q, want %q\n%v", got, want, adr.Findings)
+	}
+	for _, f := range adr.Findings {
+		if f.Severity != Warning || f.Source != "docs/decisions/0001.md" {
+			t.Errorf("unexpected finding %+v", f)
+		}
+	}
+}
+
+func TestParseConfiguredSectionNames(t *testing.T) {
+	opts := Options{
+		DecisionOutcome: []string{"Decision Outcome", "Entscheidung"},
+		Consequences:    []string{"Konsequenzen"},
+		Confirmation:    []string{"Bestätigung"},
+	}
+	doc := "# Titel\n\n## Entscheidung\n\nWir nehmen X.\n\n### Konsequenzen\n\nK.\n\n### Bestätigung\n\nB.\n\n### Consequences\n\nignored\n"
+	adr, diags := Parse("x.md", []byte(doc), opts)
+	if HasErrors(diags) {
+		t.Fatal(diags)
+	}
+	if adr.Decision != "Wir nehmen X." || adr.Consequences != "K." || adr.Confirmation != "B." {
+		t.Errorf("got %#v", adr)
+	}
+	_, diags = Parse("x.md", []byte("# T\n\n## Context\n"), Options{DecisionOutcome: []string{"Entscheidung"}})
+	if len(diags) != 1 || !strings.Contains(diags[0].Message, "'## Entscheidung'") {
+		t.Errorf("got %v", diags)
+	}
+}
+
+func TestOptionsValidate(t *testing.T) {
+	if err := (Options{}).Validate(); err != nil {
+		t.Error(err)
+	}
+	if err := (Options{Consequences: []string{" "}}).Validate(); err == nil {
+		t.Error("empty name accepted")
+	}
+	if err := (Options{Consequences: []string{"Decision  outcome"}}).Validate(); err == nil {
+		t.Error("overlapping name accepted")
+	}
 }

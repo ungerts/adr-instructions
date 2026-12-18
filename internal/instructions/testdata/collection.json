@@ -4,6 +4,10 @@
       "title": "Use PostgreSQL",
       "status": "accepted",
       "source": "docs/decisions/0001-use-postgresql.md",
+      "date": "2026-01-01",
+      "decisionMakers": [
+        "Architecture Team"
+      ],
       "decision": "Chosen option: PostgreSQL.",
       "consequences": "- Database migrations must be version controlled.\n- Integration tests must use PostgreSQL.",
       "confirmation": "Database integration tests verify persistence behavior."
@@ -12,6 +16,8 @@
       "title": "Version REST APIs",
       "status": "",
       "source": "docs/decisions/api/0002-version-rest-apis.md",
+      "date": "",
+      "decisionMakers": [],
       "decision": "Use path-based versioning:\n\n```text\n/api/v1/orders\n```",
       "consequences": "",
       "confirmation": ""

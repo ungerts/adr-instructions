@@ -8,14 +8,17 @@ import (
 )
 
 // DecisionJSON is the JSON representation of one projected ADR. Every field
-// is always present; absent sections and a missing status are empty strings.
+// is always present; absent sections, a missing status and a missing date are
+// empty strings, and missing decision makers are an empty list.
 type DecisionJSON struct {
-	Title        string `json:"title"`
-	Status       string `json:"status"`
-	Source       string `json:"source"`
-	Decision     string `json:"decision"`
-	Consequences string `json:"consequences"`
-	Confirmation string `json:"confirmation"`
+	Title          string   `json:"title"`
+	Status         string   `json:"status"`
+	Source         string   `json:"source"`
+	Date           string   `json:"date"`
+	DecisionMakers []string `json:"decisionMakers"`
+	Decision       string   `json:"decision"`
+	Consequences   string   `json:"consequences"`
+	Confirmation   string   `json:"confirmation"`
 }
 
 // CollectionJSON is the JSON representation of generated instructions.
@@ -25,13 +28,16 @@ type CollectionJSON struct {
 
 // ToJSON converts an ADR to its JSON representation.
 func ToJSON(a madr.ADR) DecisionJSON {
+	makers := append([]string{}, a.DecisionMakers...)
 	return DecisionJSON{
-		Title:        a.Title,
-		Status:       a.Status.Raw,
-		Source:       a.Source,
-		Decision:     a.Decision,
-		Consequences: a.Consequences,
-		Confirmation: a.Confirmation,
+		Title:          a.Title,
+		Status:         a.Status.Raw,
+		Source:         a.Source,
+		Date:           a.Date,
+		DecisionMakers: makers,
+		Decision:       a.Decision,
+		Consequences:   a.Consequences,
+		Confirmation:   a.Confirmation,
 	}
 }
 

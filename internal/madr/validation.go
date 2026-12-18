@@ -18,6 +18,8 @@ import (
 //   - unknown-status (warning): excluded ADR with an unrecognised status.
 //   - empty-decision-outcome (warning): included ADR whose Decision Outcome,
 //     Consequences and Confirmation are all empty.
+//   - the content findings recorded by Parse (relative-link,
+//     heading-level-conflict), for included ADRs.
 //
 // Collection (all parsed ADRs, regardless of status):
 //   - duplicate-identifier (warning): several files share the leading digits
@@ -33,8 +35,12 @@ func Validate(adrs []ADR, p Policy) []Diagnostic {
 			diags = append(diags, Diagnostic{Code: "no-status", Severity: Info, Source: a.Source,
 				Message: "ADR has no status in its frontmatter and is included by default"})
 		case included && a.Status.Class == StatusUnrecognized:
+			reason := "it is an accepted status"
+			if p.IncludeNonAccepted && !p.accepts(a.Status) {
+				reason = "non-accepted ADRs are included"
+			}
 			diags = append(diags, Diagnostic{Code: "custom-status", Severity: Info, Source: a.Source,
-				Message: fmt.Sprintf("ADR has non-standard status %q and is included because it is an accepted status", a.Status.Raw)})
+				Message: fmt.Sprintf("ADR has non-standard status %q and is included because %s", a.Status.Raw, reason)})
 		case !included && a.Status.Class == StatusUnrecognized:
 			diags = append(diags, Diagnostic{Code: "unknown-status", Severity: Warning, Source: a.Source,
 				Message: fmt.Sprintf("ADR has unknown status %q and is excluded; add it to the accepted statuses to include it", a.Status.Raw)})
@@ -42,6 +48,9 @@ func Validate(adrs []ADR, p Policy) []Diagnostic {
 		if included && a.Decision == "" && a.Consequences == "" && a.Confirmation == "" {
 			diags = append(diags, Diagnostic{Code: "empty-decision-outcome", Severity: Warning, Source: a.Source,
 				Message: "ADR has an empty '## Decision Outcome' section"})
+		}
+		if included {
+			diags = append(diags, a.Findings...)
 		}
 	}
 

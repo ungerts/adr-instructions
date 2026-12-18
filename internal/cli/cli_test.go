@@ -249,7 +249,7 @@ func TestExtractFileAndStdinAreEquivalent(t *testing.T) {
 		t.Errorf("default source = %q", p.Source)
 	}
 	p.Source = decoded.Source
-	if p != decoded {
+	if !reflect.DeepEqual(p, decoded) {
 		t.Errorf("CRLF projection differs: %+v", p)
 	}
 }
@@ -402,7 +402,7 @@ func TestGenerateTargets(t *testing.T) {
 		t.Error("targets have different content")
 	}
 	stdout := run(t, nil, "generate", "--root", root, "--output", "-").stdout
-	if agents != instructions.ManagedBlock(stdout) {
+	if agents != instructions.ManagedBlock(stdout, instructions.StyleDefault) {
 		t.Errorf("file content is not the managed block of the canonical body:\n%s", agents)
 	}
 	if _, err := os.Stat(filepath.Join(root, ".github")); err == nil {
@@ -774,18 +774,19 @@ func TestPartialStdoutWriteIsReportedAsFailure(t *testing.T) {
 	}
 }
 
-func TestGenerateRefusesExistingEmptyFile(t *testing.T) {
+func TestGenerateTreatsExistingEmptyFileAsNew(t *testing.T) {
 	root := newRepo(t)
 	path := filepath.Join(root, "AGENTS.md")
 	writeFile(t, path, "")
-	r := run(t, nil, "generate", "--root", root, "--target", "agents-md")
-	assertCode(t, r, ExitError)
-	if got := readFile(t, path); got != "" {
-		t.Errorf("empty file modified: %q", got)
+	r := run(t, nil, "check", "--root", root, "--target", "agents-md")
+	assertCode(t, r, ExitDrift)
+	if !strings.Contains(r.stderr, "AGENTS.md: stale") {
+		t.Errorf("stderr=%q", r.stderr)
 	}
-	r = run(t, nil, "generate", "--root", root, "--target", "agents-md", "--initialize-managed-section")
+	r = run(t, nil, "generate", "--root", root, "--target", "agents-md")
 	assertCode(t, r, 0)
 	if got := readFile(t, path); !strings.HasPrefix(got, instructions.StartMarker+"\n") {
-		t.Errorf("initialized content:\n%s", got)
+		t.Errorf("content:\n%s", got)
 	}
+	assertCode(t, run(t, nil, "check", "--root", root, "--target", "agents-md"), 0)
 }

@@ -61,6 +61,11 @@ Use "-" as a file argument to read a single ADR from standard input.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	root.PersistentFlags().String("diagnostics-format", diagText, "diagnostics format on standard error: text, json (JSON Lines) or github (GitHub Actions annotations)")
+	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+		format, _ := cmd.Flags().GetString("diagnostics-format")
+		return validateDiagnosticsFormat(format)
+	}
 	root.SetVersionTemplate("adr-instructions {{.Version}}\n")
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		return usageError("%v", err)

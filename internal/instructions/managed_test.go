@@ -11,7 +11,7 @@ import (
 
 const body = "## Architecture Decisions\n\nBody.\n"
 
-var managed = ManagedBlock(body)
+var managed = ManagedBlock(body, StyleDefault)
 
 func TestApplyManagedSection(t *testing.T) {
 	tests := []struct {
@@ -63,9 +63,8 @@ func TestApplyManagedSection(t *testing.T) {
 			want:     "# Mine\n\n" + managed,
 		},
 		{
-			name:     "initialization of empty file",
+			name:     "empty file is treated as new",
 			existing: []byte{},
-			opts:     ApplyOptions{InitializeManagedSection: true},
 			want:     managed,
 		},
 		{
@@ -154,17 +153,20 @@ func TestApplyIsIdempotent(t *testing.T) {
 		if !bytes.Equal(first, second) {
 			t.Errorf("not idempotent:\n%q\n%q", first, second)
 		}
-		if r := Check(first, body, ManagedSection); r.State != Current {
+		if r := Check(first, body, ApplyOptions{Mode: ManagedSection}); r.State != Current {
 			t.Errorf("check after apply = %v", r.State)
 		}
 	}
 }
 
 func TestApplyReplaceFile(t *testing.T) {
-	want := GeneratedContent(body)
+	want := GeneratedContent(body, StyleDefault)
 	got, err := Apply(nil, body, ApplyOptions{Mode: ReplaceFile})
 	if err != nil || string(got) != want {
 		t.Fatalf("new file: %q, %v", got, err)
+	}
+	if got, err := Apply([]byte{}, body, ApplyOptions{Mode: ReplaceFile}); err != nil || string(got) != want {
+		t.Errorf("empty file: %q, %v", got, err)
 	}
 	if _, err := Apply([]byte("# Mine\n"), body, ApplyOptions{Mode: ReplaceFile}); !errors.Is(err, ErrUnmanagedFile) {
 		t.Errorf("manual file not protected: %v", err)
@@ -180,28 +182,94 @@ func TestApplyReplaceFile(t *testing.T) {
 }
 
 func TestCheck(t *testing.T) {
+	managedOpts := ApplyOptions{Mode: ManagedSection}
 	current, _ := Apply([]byte("# Mine\n"), body, ApplyOptions{Mode: ManagedSection, InitializeManagedSection: true})
+	crlf, _ := Apply(bytes.ReplaceAll(current, []byte("\n"), []byte("\r\n")), body, managedOpts)
 	tests := []struct {
 		name     string
 		existing []byte
-		mode     WriteMode
+		opts     ApplyOptions
 		want     CheckState
 	}{
-		{"missing", nil, ManagedSection, Missing},
-		{"current", current, ManagedSection, Current},
-		{"edits outside the managed section are ignored", append([]byte("# Edited\n"), current...), ManagedSection, Current},
-		{"CRLF is ignored", bytes.ReplaceAll(current, []byte("\n"), []byte("\r\n")), ManagedSection, Current},
-		{"stale", bytes.Replace(current, []byte("Body."), []byte("Old."), 1), ManagedSection, Stale},
-		{"malformed", []byte(StartMarker + "\n"), ManagedSection, Malformed},
-		{"uninitialized", []byte("# Mine\n"), ManagedSection, Uninitialized},
-		{"legacy output is stale", []byte(LegacyGeneratedMarker + "\n" + body), ManagedSection, Stale},
-		{"replace-file current", []byte(GeneratedContent(body)), ReplaceFile, Current},
-		{"replace-file stale", []byte("# Mine\n"), ReplaceFile, Stale},
+		{"missing", nil, managedOpts, Missing},
+		{"current", current, managedOpts, Current},
+		{"edits outside the managed section are ignored", append([]byte("# Edited\n"), current...), managedOpts, Current},
+		{"CRLF file generated with CRLF is current", crlf, managedOpts, Current},
+		{"trailing whitespace inside the section is drift", bytes.Replace(current, []byte("Body."), []byte("Body. "), 1), managedOpts, Stale},
+		{"mixed line endings inside the section are drift", bytes.Replace(current, []byte("Body.\n"), []byte("Body.\r\n"), 1), managedOpts, Stale},
+		{"stale", bytes.Replace(current, []byte("Body."), []byte("Old."), 1), managedOpts, Stale},
+		{"empty file is drift", []byte{}, managedOpts, Stale},
+		{"malformed", []byte(StartMarker + "\n"), managedOpts, Malformed},
+		{"uninitialized", []byte("# Mine\n"), managedOpts, Uninitialized},
+		{"uninitialized is drift when initialization is configured", []byte("# Mine\n"), ApplyOptions{Mode: ManagedSection, InitializeManagedSection: true}, Stale},
+		{"legacy output is stale", []byte(LegacyGeneratedMarker + "\n" + body), managedOpts, Stale},
+		{"replace-file current", []byte(GeneratedContent(body, StyleDefault)), ApplyOptions{Mode: ReplaceFile}, Current},
+		{"replace-file stale", []byte(GeneratedMarker + "\nold\n"), ApplyOptions{Mode: ReplaceFile}, Stale},
+		{"replace-file manual file", []byte("# Mine\n"), ApplyOptions{Mode: ReplaceFile}, Uninitialized},
 	}
 	for _, tt := range tests {
-		if got := Check(tt.existing, body, tt.mode); got.State != tt.want {
+		got := Check(tt.existing, body, tt.opts)
+		if got.State != tt.want {
 			t.Errorf("%s: state = %v, want %v (%v)", tt.name, got.State, tt.want, got.Err)
 		}
+		if got.State == Current || got.State == Stale {
+			if again, _ := Apply(tt.existing, body, tt.opts); !bytes.Equal(again, got.Expected) {
+				t.Errorf("%s: Expected differs from Apply", tt.name)
+			}
+		}
+	}
+}
+
+func TestDriftDiffShowsOnlyManagedSections(t *testing.T) {
+	existing := []byte("# Manual notes\n\n" + StartMarker + "\nold body\n" + EndMarker + "\nMore manual text.\n")
+	expected, err := Apply(existing, body, ApplyOptions{Mode: ManagedSection})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := DriftDiff(existing, expected, "CLAUDE.md", 0)
+	if !strings.HasPrefix(d, "--- CLAUDE.md (committed)\n+++ CLAUDE.md (expected)\n") || !strings.Contains(d, "-old body") {
+		t.Errorf("diff:\n%s", d)
+	}
+	if strings.Contains(d, "Manual notes") || strings.Contains(d, "More manual text") {
+		t.Errorf("diff contains text outside the managed section:\n%s", d)
+	}
+	whole := DriftDiff([]byte(LegacyGeneratedMarker+"\nold\n"), expected, "x", 0)
+	if !strings.Contains(whole, "-old") {
+		t.Errorf("legacy diff:\n%s", whole)
+	}
+}
+
+func TestApplyNewFilePrefixAndStyle(t *testing.T) {
+	prefix := "---\nalwaysApply: true\n---\n\n"
+	opts := ApplyOptions{Mode: ManagedSection, NewFilePrefix: prefix, Style: StyleMaven}
+	got, err := Apply(nil, body, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := prefix + ManagedBlock(body, StyleMaven); string(got) != want {
+		t.Errorf("new file:\n%q\nwant\n%q", got, want)
+	}
+	if !strings.Contains(string(got), LegacyGeneratedMarker) || strings.Contains(string(got), GeneratedMarker) {
+		t.Errorf("maven style uses the wrong marker:\n%s", got)
+	}
+	// An existing section is replaced without inserting the prefix again.
+	again, err := Apply(got, body, opts)
+	if err != nil || !bytes.Equal(again, got) {
+		t.Errorf("prefix inserted twice:\n%s", again)
+	}
+	// Overwrite and migration produce the whole file including the prefix.
+	over, _ := Apply([]byte("# Manual\n"), body, ApplyOptions{Mode: ManagedSection, NewFilePrefix: prefix, OverwriteExistingFile: true})
+	if !strings.HasPrefix(string(over), prefix+StartMarker) {
+		t.Errorf("overwrite without prefix:\n%s", over)
+	}
+	repl, _ := Apply(nil, body, ApplyOptions{Mode: ReplaceFile, NewFilePrefix: prefix})
+	if string(repl) != prefix+GeneratedContent(body, StyleDefault) {
+		t.Errorf("replace-file:\n%s", repl)
+	}
+	// Initialization appends to existing content without a prefix.
+	init, _ := Apply([]byte("# Manual\n"), body, ApplyOptions{Mode: ManagedSection, NewFilePrefix: prefix, InitializeManagedSection: true})
+	if strings.Contains(string(init), "alwaysApply") {
+		t.Errorf("prefix inserted into existing file:\n%s", init)
 	}
 }
 
@@ -241,7 +309,7 @@ func FuzzApply(f *testing.F) {
 		if err != nil || !found {
 			t.Fatalf("output has no valid section: %v", err)
 		}
-		if Check(out, body, ManagedSection).State != Current {
+		if Check(out, body, ApplyOptions{Mode: ManagedSection, InitializeManagedSection: initialize}).State != Current {
 			t.Fatalf("output is not current")
 		}
 		if old, oldFound, _ := Locate(existing); oldFound {

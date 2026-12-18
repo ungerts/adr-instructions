@@ -125,3 +125,15 @@ func TestDiagnosticString(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+func TestValidateReportsFindingsOnlyForIncludedADRs(t *testing.T) {
+	finding := Diagnostic{Code: "relative-link", Severity: Warning, Source: "a.md"}
+	adrs := []ADR{
+		{Title: "A", Source: "a.md", Status: ParseStatus("accepted"), Decision: "d", Findings: []Diagnostic{finding}},
+		{Title: "B", Source: "b.md", Status: ParseStatus("proposed"), Decision: "d", Findings: []Diagnostic{{Code: "relative-link", Source: "b.md"}}},
+	}
+	diags := Validate(adrs, Policy{AcceptedStatuses: DefaultAcceptedStatuses})
+	if !reflect.DeepEqual(diags, []Diagnostic{finding}) {
+		t.Errorf("got %v", diags)
+	}
+}

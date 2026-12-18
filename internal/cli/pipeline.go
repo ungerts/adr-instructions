@@ -107,11 +107,12 @@ type analysis struct {
 // analyze parses every document, validates the collection and selects the
 // included ADRs. Every command uses this function, so extraction rules and
 // validation are identical across commands.
-func analyze(in inputs, p madr.Policy) analysis {
+func analyze(in inputs, s config.Settings) analysis {
+	p := policy(s)
 	var a analysis
 	a.diags = append(a.diags, in.diags...)
 	for _, doc := range in.docs {
-		adr, diags := madr.Parse(doc.source, doc.content)
+		adr, diags := madr.Parse(doc.source, doc.content, s.Sections)
 		if !madr.HasErrors(diags) {
 			diags = append(diags, instructions.CheckContent(adr)...)
 		}
@@ -123,13 +124,6 @@ func analyze(in inputs, p madr.Policy) analysis {
 	a.diags = append(a.diags, madr.Validate(a.all, p)...)
 	a.included, _ = madr.Select(a.all, p)
 	return a
-}
-
-// reportDiagnostics writes diagnostics to w, one entry per diagnostic.
-func reportDiagnostics(w io.Writer, diags []madr.Diagnostic) {
-	for _, d := range diags {
-		fmt.Fprintln(w, d.String())
-	}
 }
 
 // gate fails when diagnostics contain errors, or warnings with

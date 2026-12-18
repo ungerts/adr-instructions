@@ -35,6 +35,7 @@ code 0.`,
 	o.addSourceNameFlag(cmd)
 	o.addStatusFlags(cmd)
 	o.addFormatFlag(cmd)
+	o.addRenderFlags(cmd)
 	cmd.Flags().StringVar(&o.output, "output", "-", `output destination; only "-" (standard output) is supported`)
 	return cmd
 }
@@ -66,8 +67,7 @@ func runExtract(cmd *cobra.Command, o *options, arg string) error {
 		return err
 	}
 
-	p := policy(s)
-	result := analyze(in, p)
+	result := analyze(in, s)
 	var adr *madr.ADR
 	if len(result.included) == 1 {
 		adr = &result.included[0]
@@ -78,7 +78,7 @@ func runExtract(cmd *cobra.Command, o *options, arg string) error {
 			Message: fmt.Sprintf("ADR with status %q is excluded; use --include-non-accepted or --accepted-status to include it", excluded.Status.Label()),
 		})
 	}
-	reportDiagnostics(cmd.ErrOrStderr(), result.diags)
+	reportDiagnostics(cmd, result.diags)
 	if err := gate(result.diags, false); err != nil {
 		return err
 	}
@@ -90,7 +90,7 @@ func runExtract(cmd *cobra.Command, o *options, arg string) error {
 			return err
 		}
 	} else if adr != nil {
-		out = []byte(instructions.ADRMarkdown(*adr, instructions.RenderOptions{ShowAllStatuses: s.IncludeNonAccepted}))
+		out = []byte(instructions.ADRMarkdown(*adr, renderOptions(s)))
 	}
 	return writeOutput(cmd.OutOrStdout(), out)
 }

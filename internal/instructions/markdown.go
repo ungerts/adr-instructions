@@ -1,6 +1,7 @@
 package instructions
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/ungerts/adr-instructions/internal/madr"
@@ -18,6 +19,19 @@ ADR instead of editing these generated instructions. The ADR files are the
 source of truth.
 `
 
+// mavenBodyHeader is the header written by adr-instructions-maven-plugin.
+const mavenBodyHeader = `## Architecture Decisions
+
+Follow the accepted architecture decisions below when modifying this repository.
+
+Do not silently introduce an implementation that contradicts an accepted
+architecture decision.
+
+If a task requires changing an architecture decision, update the corresponding
+ADR instead of editing this generated section. The ADR files are the source of
+truth.
+`
+
 const nonAcceptedNote = `
 Decisions with a status other than accepted are shown with their status. They
 are not in force and must not be treated as accepted architecture decisions.
@@ -27,13 +41,40 @@ const emptyNote = `
 No architecture decisions are currently included.
 `
 
+// Style selects the output format family.
+type Style int
+
+// Styles.
+const (
+	// StyleDefault is the format of this tool.
+	StyleDefault Style = iota
+	// StyleMaven reproduces the format of adr-instructions-maven-plugin: its
+	// generated marker and header text, a plain "Status:" line only when
+	// non-accepted ADRs are included, and no explanatory notes.
+	StyleMaven
+)
+
+// ParseStyle validates a compatibility identifier: "default" or "maven".
+func ParseStyle(s string) (Style, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "default":
+		return StyleDefault, nil
+	case "maven":
+		return StyleMaven, nil
+	}
+	return StyleDefault, fmt.Errorf("unsupported compatibility mode %q (supported: default, maven)", s)
+}
+
 // RenderOptions controls Markdown rendering.
 type RenderOptions struct {
 	// ShowAllStatuses renders a Status line for every ADR. It is set when
-	// non-accepted ADRs are explicitly included. Independently of this
-	// option, a Status line is always rendered for an ADR whose status is
-	// present and not "accepted".
+	// non-accepted ADRs are explicitly included. In the default style, a
+	// Status line is also rendered for every ADR whose status is present and
+	// not "accepted".
 	ShowAllStatuses bool
+	// ShowMetadata renders Date and Decision makers lines when present.
+	ShowMetadata bool
+	Style        Style
 }
 
 // Markdown renders the canonical instruction body for the given ADRs, which
@@ -41,12 +82,16 @@ type RenderOptions struct {
 // ends with exactly one newline and depends on nothing but its arguments.
 func Markdown(adrs []madr.ADR, opts RenderOptions) string {
 	var b strings.Builder
-	b.WriteString(bodyHeader)
-	if opts.ShowAllStatuses {
-		b.WriteString(nonAcceptedNote)
-	}
-	if len(adrs) == 0 {
-		b.WriteString(emptyNote)
+	if opts.Style == StyleMaven {
+		b.WriteString(mavenBodyHeader)
+	} else {
+		b.WriteString(bodyHeader)
+		if opts.ShowAllStatuses {
+			b.WriteString(nonAcceptedNote)
+		}
+		if len(adrs) == 0 {
+			b.WriteString(emptyNote)
+		}
 	}
 	for i, a := range adrs {
 		if i > 0 {
@@ -72,10 +117,31 @@ func writeADR(b *strings.Builder, a madr.ADR, opts RenderOptions) {
 	b.WriteString("\n\nSource: ")
 	b.WriteString(codeSpan(a.Source))
 	b.WriteString("\n")
-	if showStatus(a.Status, opts) {
+	switch {
+	case opts.Style == StyleMaven && opts.ShowAllStatuses:
+		b.WriteString("Status: ")
+		b.WriteString(a.Status.Label())
+		b.WriteString("\n")
+	case opts.Style != StyleMaven && showStatus(a.Status, opts):
 		b.WriteString("Status: ")
 		b.WriteString(codeSpan(a.Status.Label()))
 		b.WriteString("\n")
+	}
+	if opts.ShowMetadata {
+		if a.Date != "" {
+			b.WriteString("Date: ")
+			b.WriteString(codeSpan(a.Date))
+			b.WriteString("\n")
+		}
+		if len(a.DecisionMakers) > 0 {
+			spans := make([]string, len(a.DecisionMakers))
+			for i, m := range a.DecisionMakers {
+				spans[i] = codeSpan(m)
+			}
+			b.WriteString("Decision makers: ")
+			b.WriteString(strings.Join(spans, ", "))
+			b.WriteString("\n")
+		}
 	}
 	for _, s := range []struct{ name, body string }{
 		{"Decision", a.Decision},

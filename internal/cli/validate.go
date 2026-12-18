@@ -69,9 +69,9 @@ func runValidate(cmd *cobra.Command, o *options, a []string) error {
 		return err
 	}
 
-	result := analyze(in, policy(s))
+	result := analyze(in, s)
 	stderr := cmd.ErrOrStderr()
-	reportDiagnostics(stderr, result.diags)
+	reportDiagnostics(cmd, result.diags)
 	errs, warns := madr.Counts(result.diags)
 	fmt.Fprintf(stderr, "Validated %d ADR file(s): %d error(s), %d warning(s).\n", len(in.docs), errs, warns)
 	return gate(result.diags, s.FailOnWarnings)

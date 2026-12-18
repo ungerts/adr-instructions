@@ -114,7 +114,7 @@ adr-instructions check --target agents-md --target claude-code
 | `validate [file\|-]` | ADR directory, one file, or stdin | nothing (diagnostics on stderr) | never |
 | `generate` | ADR directory or stdin (`--source -`) | dry-run report only | instruction files (not with `--dry-run` or `--output -`) |
 | `generate --output -` | ADR directory or stdin | canonical instructions (Markdown or JSON) | never |
-| `check` | ADR directory and instruction files | nothing (report on stderr) | never |
+| `check` | ADR directory and instruction files | JSON report with `--format json`, otherwise nothing (report on stderr) | never |
 
 How they differ:
 
@@ -133,10 +133,14 @@ How they differ:
   and validating existing instruction files and their managed sections. It then
   prints `would create`, `would update` or `unchanged` for each target to
   stdout and modifies nothing.
-- **`check`** compares the expected managed content with the instruction files
-  and exits 2 on drift.
+- **`check`** computes what `generate` would write and compares it byte for
+  byte with the instruction files. It exits 2 on drift. `--format json` prints
+  a machine-readable report to stdout.
 - **`validate`** reports diagnostics for source ADRs only. It never looks at
   instruction files.
+
+Global flag: `--diagnostics-format text|json|github` selects the diagnostics
+format on stderr (see [Validation and diagnostics](#validation-and-diagnostics)).
 
 `--help` on every command lists its flags and examples. Shell completion
 scripts are available with `adr-instructions completion <shell>`.
@@ -190,6 +194,15 @@ adr-instructions validate --fail-on-warnings
 # Check instruction drift in CI
 adr-instructions check
 
+# Machine-readable drift report
+adr-instructions check --format json | jq '.targets[] | select(.state != "up-to-date")'
+
+# Annotate pull requests in GitHub Actions
+adr-instructions validate --diagnostics-format github
+
+# Output in the exact format of the Maven plugin
+adr-instructions generate --compat maven
+
 # Preview changes
 adr-instructions generate --dry-run
 ```
@@ -232,10 +245,15 @@ Extracted information:
 |---|---|
 | Title | first H1 heading (its inline Markdown kept as written) |
 | Status | `status` key of the YAML frontmatter |
+| Date | `date` key of the YAML frontmatter, as written (optional) |
+| Decision makers | `decision-makers` key: a scalar (one entry, kept as written) or a list of scalars (optional) |
 | Decision | text of `## Decision Outcome` up to its first heading of level 1–3 |
 | Consequences | `### Consequences` inside Decision Outcome |
 | Confirmation | `### Confirmation` inside Decision Outcome |
 | Source | repository-relative path, or `--source-name` / `stdin` for standard input |
+
+Date and decision makers appear in the JSON output, and in Markdown only with
+`--show-metadata` / `showMetadata: true`.
 
 Everything else is ignored: Context and Problem Statement, Decision Drivers,
 Considered Options, Pros and Cons, More Information, unknown sections, and
@@ -249,16 +267,22 @@ Parsing rules:
   setext headings are both supported.
 - Section names match case-insensitively after trimming and collapsing
   whitespace. Inline markup is ignored for matching, so `### *Consequences*`
-  matches.
+  matches. Alternative names (for example in another language) can be
+  configured with `sections` (see [Configuration](#configuration)); the
+  generated headings stay `Decision`, `Consequences` and `Confirmation`.
 - A section ends at the next heading of the same or a higher level. Headings of
   level 4–6 inside a selected section are kept as nested content.
 - Content is sliced from the source document by line range, never re-rendered.
   Lists, code fences, tables, links, images, HTML comments and indentation are
   preserved. The only normalisation is: a leading UTF-8 BOM is removed, CRLF and
   CR become LF, and blank lines at the start and end of a section are removed.
-- Relative links are copied unchanged. They are not rewritten for the location
-  of the generated file, so a link such as `../diagrams/x.png` may not resolve
-  from `AGENTS.md`.
+- Relative links and images are copied unchanged. They are not rewritten for
+  the location of the generated file, so a link such as `../diagrams/x.png` may
+  not resolve from `AGENTS.md`. Each one in selected content is reported as a
+  `relative-link` warning.
+- A level-4 heading at the top level of selected content is reported as a
+  `heading-level-conflict` warning, because it has the same level as the
+  generated `#### Decision` headings.
 - Frontmatter starts only when the first line is `---` and ends at the next `---`
   or `...` line. It is parsed as YAML. Extra properties are ignored.
 
@@ -287,22 +311,31 @@ are unrecognised. `supersede` is accepted as a synonym.
 - `--include-non-accepted` / `includeNonAccepted` includes every ADR. A
   `Status:` line is then shown for every decision, and a note says that
   non-accepted decisions are not in force.
-- Whatever the options, any included ADR whose status is present and not
-  `accepted` gets a visible `Status:` line. A proposed, rejected, deprecated or
-  superseded decision never appears as an accepted one.
+- In the default style, any included ADR whose status is present and not
+  `accepted` gets a visible `Status:` line, whatever the options. A proposed,
+  rejected, deprecated or superseded decision never appears as an accepted one.
+  With `--compat maven`, as in the plugin, the line is shown only with
+  `includeNonAccepted`; a non-accepted status added to `acceptedStatuses` is
+  then not visible.
 
 ## Validation and diagnostics
 
-Diagnostics go to stderr, one per entry:
+Diagnostics go to stderr, one per entry. The format is chosen with the global
+flag `--diagnostics-format`:
 
-```text
-<severity>: <source>[:<line>]: <message> [<code>]
-```
+| Format | Output |
+|---|---|
+| `text` (default) | `<severity>: <source>[:<line>]: <message> [<code>]` |
+| `json` | JSON Lines: `{"severity":"warning","code":"…","source":"…","line":12,"message":"…"}` (`line` is 0 when unknown) |
+| `github` | GitHub Actions workflow commands, for example `::warning file=docs/decisions/0001.md,line=12,title=relative-link::…`, shown as pull-request annotations (`info` becomes `::notice`). Values are escaped as GitHub requires. |
+
+Status lines and summaries of `generate`, `check` and `validate` stay plain
+text.
 
 | Code | Severity | Meaning |
 |---|---|---|
 | `invalid-utf8` | error | document is not valid UTF-8 |
-| `malformed-frontmatter` | error | unclosed frontmatter, invalid YAML, a non-mapping document, a non-scalar or duplicated `status` |
+| `malformed-frontmatter` | error | unclosed frontmatter, invalid YAML, a non-mapping document, a non-scalar or duplicated `status` or `date`, `decision-makers` that is not a scalar or a list of scalars |
 | `missing-h1` | error | no H1 title (also for empty input) |
 | `empty-h1` | error | H1 without text |
 | `missing-decision-outcome` | error | no `## Decision Outcome` |
@@ -310,12 +343,14 @@ Diagnostics go to stderr, one per entry:
 | `duplicate-subsection` | error | more than one `### Consequences` or `### Confirmation` in Decision Outcome |
 | `managed-marker-in-content` | error | selected content contains a managed-section marker |
 | `empty-decision-outcome` | warning | included ADR whose Decision Outcome, Consequences and Confirmation are all empty |
+| `relative-link` | warning | selected content of an included ADR contains a relative link or image, which is copied unchanged |
+| `heading-level-conflict` | warning | selected content of an included ADR contains a top-level `####` heading |
 | `unknown-status` | warning | unrecognised status, excluded |
 | `duplicate-identifier` | warning | several files share the leading digits of their file name |
 | `duplicate-title` | warning | several ADRs share a title (case-insensitive) |
 | `line-threshold-exceeded` | warning | generated content exceeds a target's line threshold (`generate`, `check`) |
 | `no-status` | info | included ADR without status |
-| `custom-status` | info | unrecognised status included through `acceptedStatuses` |
+| `custom-status` | info | unrecognised status included through `acceptedStatuses` or `--include-non-accepted` |
 | `status-excluded` | info | `extract` only: the ADR is excluded by its status |
 | `overlapping-copilot-instructions` | info | `github-copilot` and `agents-md` are both configured (`generate`, `check`) |
 | `no-adrs-found` | info | no ADR matched and `--allow-empty` is set |
@@ -380,8 +415,15 @@ Database integration tests verify persistence behavior.
   shifted, so a `####` heading in a decision appears at the same level as the
   generated `#### Decision` heading.
 - If no ADR is included, the body says so in one line.
+- With `--show-metadata`, `` Date: `…` `` and `` Decision makers: `A`, `B` ``
+  lines follow the Source/Status lines when the frontmatter provides them.
 - The body is identical for every target and for `generate --output -`. Only
   the file wrapper differs.
+- `--compat maven` / `compatibility: maven` renders the format of the Maven
+  plugin instead: its generated marker and header sentence, a plain
+  `Status: proposed` line only with `includeNonAccepted`, and no explanatory
+  notes. Parsing and validation are unchanged. Managed sections generated this
+  way are byte-identical to the plugin's output for its reference fixtures.
 
 ## JSON output
 
@@ -392,6 +434,8 @@ Database integration tests verify persistence behavior.
   "title": "Use PostgreSQL",
   "status": "accepted",
   "source": "docs/decisions/0001.md",
+  "date": "2026-01-01",
+  "decisionMakers": ["Architecture Team"],
   "decision": "Chosen option: PostgreSQL.",
   "consequences": "- Database migrations must be version controlled.",
   "confirmation": "Database integration tests verify persistence behavior."
@@ -404,8 +448,8 @@ Database integration tests verify persistence behavior.
 { "decisions": [ { "title": "...", "status": "...", ... } ] }
 ```
 
-- All six fields are always present. A missing status or section is `""`. An
-  empty collection is `{"decisions": []}`.
+- All fields are always present. A missing status, date or section is `""`;
+  missing decision makers are `[]`. An empty collection is `{"decisions": []}`.
 - `status` is the original frontmatter value. Section values are the same
   Markdown as in the Markdown output.
 - The output is indented with two spaces, ends with a newline and is valid
@@ -421,6 +465,32 @@ Database integration tests verify persistence behavior.
 | `github-copilot` (default) | `.github/copilot-instructions.md` | above 1000 lines |
 | `claude-code` | `CLAUDE.md` | above 200 lines |
 | `agents-md` | `AGENTS.md` | none |
+| `gemini-cli` | `GEMINI.md` | none |
+| `cursor` | `.cursor/rules/adr-instructions.mdc` | none |
+
+- A file the tool creates (or wholly replaces) for `cursor` starts with the
+  frontmatter of an always-applied Cursor project rule:
+
+  ```yaml
+  ---
+  description: Architecture decisions derived from the repository's ADRs
+  alwaysApply: true
+  ---
+  ```
+
+  An existing file's frontmatter is never changed; only its managed section is.
+- Additional targets can be defined with `customTargets` in the configuration
+  file and are then selected like built-in ones:
+
+  ```yaml
+  customTargets:
+    - id: my-agent          # lower-case letters, digits and hyphens
+      path: docs/agent/RULES.md
+      lineLimit: 300        # optional; 0 = no warning
+  targets: [agents-md, my-agent]
+  ```
+
+  Two targets that resolve to the same file are rejected.
 
 - `--target` is repeatable. Duplicates are removed and order is kept. Discovery,
   parsing, validation and rendering run once per invocation.
@@ -446,10 +516,10 @@ In the default `managed-section` write mode, the tool owns only this block:
 
 | Existing file | Behaviour |
 |---|---|
-| does not exist | created (parent directories too) |
+| does not exist, or is empty | created (parent directories too) |
 | one valid managed section | the marker lines and the lines between them are replaced; every byte outside is preserved |
 | no markers, but generated by this tool or the Maven plugin as a whole file (generated marker present) | migrated: replaced by a managed section |
-| no markers, manually maintained (including an existing empty file) | **refused**, unless `--initialize-managed-section` (append a section after the content) or `--overwrite-existing-file` (replace the file) |
+| no markers, manually maintained | **refused**, unless `--initialize-managed-section` (append a section after the content) or `--overwrite-existing-file` (replace the file) |
 | unmatched, reversed, duplicated markers, or a marker sharing a line with other text | refused as malformed (also with the options above) |
 
 - Markers are recognised on lines of their own, with surrounding spaces or tabs
@@ -467,8 +537,8 @@ In the default `managed-section` write mode, the tool owns only this block:
   some files were written, the error names the files already written.
 
 `--write-mode replace-file` lets the tool own the whole file (generated marker
-and body, no start/end markers). An existing file without a generated marker is
-protected unless `--overwrite-existing-file` is given.
+and body, no start/end markers). An existing, non-empty file without a
+generated marker is protected unless `--overwrite-existing-file` is given.
 
 ## Standard streams
 
@@ -527,6 +597,17 @@ allowEmpty: false
 initializeManagedSection: false
 overwriteExistingFile: false
 writeMode: managed-section
+compatibility: default
+showMetadata: false
+
+# Additional instruction files (see Targets)
+customTargets: []
+
+# Accepted section names; each list replaces the English default
+sections:
+  decisionOutcome: ["Decision Outcome", "Entscheidung"]
+  consequences: ["Consequences", "Konsequenzen"]
+  confirmation: ["Confirmation", "Bestätigung"]
 ```
 
 | Key | Flag | Default |
@@ -542,6 +623,15 @@ writeMode: managed-section
 | `initializeManagedSection` | `--initialize-managed-section` | `false` |
 | `overwriteExistingFile` | `--overwrite-existing-file` | `false` |
 | `writeMode` | `--write-mode` | `managed-section` |
+| `compatibility` | `--compat` (`default` or `maven`) | `default` |
+| `showMetadata` | `--show-metadata` | `false` |
+| `customTargets` | — | `[]` |
+| `sections.decisionOutcome` | — | `["Decision Outcome"]` |
+| `sections.consequences` | — | `["Consequences"]` |
+| `sections.confirmation` | — | `["Confirmation"]` |
+
+Section names must not be empty, and one name cannot be used for two sections.
+Error messages name the first configured name.
 
 - Precedence: explicitly supplied flags, then the configuration file, then the
   defaults. A flag only overrides when it is given, so `--fail-on-warnings=false`
@@ -555,8 +645,12 @@ writeMode: managed-section
   current directory. Its source identifier is its root-relative path when it
   lies inside the root.
 - There is no environment-variable configuration and no Git-root detection.
-- `extract` uses the configuration only for status settings. `generate
-  --output -` ignores configured targets and file-writing options.
+- `extract` uses the configuration only for status, section, metadata and
+  compatibility settings. `generate --output -` ignores configured targets and
+  file-writing options.
+- `check` uses the same file-writing options as `generate`
+  (`initializeManagedSection`, `overwriteExistingFile`, `writeMode`,
+  `compatibility`), so it reports drift exactly when `generate` would write.
 
 Glob semantics (`include`, `exclude`): patterns are relative to the source
 directory and use `/`. `*`, `?` and `[...]` match within one path segment. A
@@ -580,13 +674,37 @@ signal, for example `SIGPIPE`, reports a shell-specific status.
 ```yaml
 # GitHub Actions
 - run: go install github.com/ungerts/adr-instructions/cmd/adr-instructions@latest
-- run: adr-instructions validate --fail-on-warnings
-- run: adr-instructions check --target agents-md --target claude-code --show-diff
+- run: adr-instructions validate --fail-on-warnings --diagnostics-format github
+- run: adr-instructions check --target agents-md --target claude-code --show-diff --diagnostics-format github
 ```
 
 `check` exits 2 on drift. Run `adr-instructions generate` locally and commit the
 result. `--show-diff` prints a unified diff per stale target to stderr, capped
 at 200 lines per target. Only the diagnostic is capped, never the instructions.
+When both versions have a managed section, the diff covers only the managed
+sections, so manually maintained text never appears in it.
+
+`check --format json` writes a report to stdout, also on drift (exit 2) and on
+failures of individual targets (exit 1):
+
+```json
+{
+  "upToDate": false,
+  "targets": [
+    {
+      "target": "agents-md",
+      "path": "AGENTS.md",
+      "state": "stale",
+      "message": "generated content differs; run 'adr-instructions generate'",
+      "diff": "--- AGENTS.md (committed)\n+++ AGENTS.md (expected)\n…"
+    }
+  ]
+}
+```
+
+`state` is one of `up-to-date`, `missing`, `stale`, `malformed`,
+`uninitialized` or `error`. `diff` is present only with `--show-diff`. When
+validation fails before the comparison, no report is written.
 
 ## Security and filesystem behaviour
 
@@ -617,19 +735,24 @@ never by filesystem enumeration order. Diagnostics have a stable order.
 Verified by tests that reuse the plugin's integration-test fixtures
 (`testdata/reference`, `internal/cli/reference_test.go`):
 
-- the rendered decision blocks (from the first `### ` on) are byte-identical
-  to the plugin's expected output for the `github-copilot-default`,
-  `claude-default` and `agents-md-default` fixtures
-- managed-section replacement, unknown-status handling, duplicate diagnostics
-  with `failOnWarnings`, invalid-ADR failure and exclude patterns behave as the
-  plugin's `verify.groovy` assertions require
+- with `--compat maven`, the managed sections are byte-identical to the
+  plugin's expected output for the `github-copilot-default`, `claude-default`
+  and `agents-md-default` fixtures; in the default style the rendered decision
+  blocks (from the first `### ` on) are byte-identical
+- custom include patterns, multiple and all targets, reproducibility,
+  protection and overwriting of manual files, `check` on current and stale
+  files (diff limited to the managed section), managed-section
+  initialisation and malformed sections, unknown-status handling, duplicate
+  diagnostics with `failOnWarnings`, invalid-ADR failure and exclude patterns
+  behave as the plugin's `verify.groovy` assertions require
 - Maven-generated whole-file output is recognised and migrated
 
-Deliberate differences:
+Deliberate differences in the default style (`--compat maven` removes the
+first two and the status-line and empty-collection differences):
 
 | Area | Maven plugin | This CLI |
 |---|---|---|
-| Generated marker | `<!-- Generated by adr-instructions-maven-plugin. … -->` as the first body line | `<!-- Generated by adr-instructions. Do not edit manually. -->` in the file wrapper, not in the canonical body. Both markers are recognised, but `check` reports plugin-generated content as stale until `generate` runs once. |
+| Generated marker | `<!-- Generated by adr-instructions-maven-plugin. … -->` as the first body line | `<!-- Generated by adr-instructions. Do not edit manually. -->` in the file wrapper, not in the canonical body. Both markers are recognised, but `check` reports plugin-generated content as stale until `generate` runs once (unless `--compat maven` is used). |
 | Header wording | "…instead of editing this generated section…" | "…instead of editing these generated instructions…" (the body is also used outside managed sections) |
 | Frontmatter | regex for `status` | YAML parser. Malformed YAML and unclosed frontmatter are errors, not ignored. |
 | Status prefix | `startsWith` (`accepted-ish` is accepted) | first-word match (`accepted-ish` is unrecognised) |
@@ -639,21 +762,21 @@ Deliberate differences:
 | Ambiguity | duplicate Decision Outcome or subsections: first wins | rejected as errors |
 | Line ending of managed file | file text normalised and re-joined | bytes outside the managed section preserved exactly |
 | Empty collection | header only | header plus "No architecture decisions are currently included." |
-| Extra | — | JSON output, stdin/stdout modes, `extract`, `validate`, marker-injection and symlink checks |
+| No ADRs | `failOnNoAdrs=false` skips generation | error, or instructions saying that no decisions are included with `--allow-empty` |
+| Extra | — | JSON output, stdin/stdout modes, `extract`, `validate`, marker-injection and symlink checks, more targets, metadata, configurable section names |
 
-Byte-for-byte compatibility of whole files is not claimed.
+Byte-for-byte compatibility of whole files is claimed only for the managed
+section with `--compat maven`. Bytes outside the managed section are preserved
+by both tools as far as the plugin preserves them.
 
 ## Known limitations
 
-- Only MADR-style section names in English are recognised.
-- Relative links in selected content are not rewritten.
-- Heading levels inside selected content are not adjusted.
+- Section names are English unless configured with `sections`.
+- Relative links in selected content are not rewritten (only reported).
+- Heading levels inside selected content are not adjusted (only reported).
 - Inputs are buffered completely (16 MiB limit per document).
 - Symbolic links are never followed during discovery, even inside the
   repository.
-- `check` ignores line-ending and surrounding-whitespace differences, so a file
-  `check` reports as up to date may still be rewritten (normalised) by
-  `generate`.
 - Platform coverage: developed and tested on Windows. Linux and macOS are
   covered by the CI matrix, and the race detector runs on Linux in CI.
 

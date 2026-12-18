@@ -22,7 +22,7 @@ type targetFile struct {
 // would be discovered as, ADR sources. output overrides the path of a single
 // target.
 func planTargets(root string, s config.Settings, output string, in inputs) ([]targetFile, error) {
-	targets, err := instructions.ResolveTargets(s.Targets)
+	targets, err := instructions.ResolveTargets(s.Targets, s.CustomTargets)
 	if err != nil {
 		return nil, usageError("%v", err)
 	}
@@ -43,10 +43,14 @@ func planTargets(root string, s config.Settings, output string, in inputs) ([]ta
 		if err := repository.CheckOutputPath(root, abs); err != nil {
 			return nil, fmt.Errorf("target %s: %w", t.ID, err)
 		}
-		// Distinct targets never share a destination: targets are
-		// deduplicated, their default paths differ, and --output is only
-		// accepted for a single target.
 		display := repository.RelativePath(root, abs)
+		// Built-in paths differ, but a custom target may name the path of
+		// another target.
+		for _, other := range files {
+			if repository.SamePath(other.path, abs) {
+				return nil, fmt.Errorf("targets %s and %s write the same file %q", other.target.ID, t.ID, display)
+			}
+		}
 		if in.scope != nil && in.scope.Selects(abs) {
 			return nil, fmt.Errorf("target %s: output %q would be discovered as an ADR source", t.ID, display)
 		}
@@ -62,20 +66,20 @@ func planTargets(root string, s config.Settings, output string, in inputs) ([]ta
 
 // fileContent returns the generated content owned by the tool for a file in
 // the given write mode, as used for line counting.
-func fileContent(body string, mode instructions.WriteMode) string {
-	if mode == instructions.ReplaceFile {
-		return instructions.GeneratedContent(body)
+func fileContent(body string, s config.Settings) string {
+	if s.WriteMode == instructions.ReplaceFile {
+		return instructions.GeneratedContent(body, s.Style)
 	}
-	return instructions.ManagedBlock(body)
+	return instructions.ManagedBlock(body, s.Style)
 }
 
 // targetDiagnostics reports target-dependent findings. The line count is the
 // number of lines of generated content the tool owns in the file (managed
 // block including markers, or the whole file in replace-file mode); manually
 // maintained content is not counted.
-func targetDiagnostics(files []targetFile, body string, mode instructions.WriteMode) []madr.Diagnostic {
+func targetDiagnostics(files []targetFile, body string, s config.Settings) []madr.Diagnostic {
 	var diags []madr.Diagnostic
-	lines := instructions.LineCount(fileContent(body, mode))
+	lines := instructions.LineCount(fileContent(body, s))
 	ids := map[string]bool{}
 	for _, f := range files {
 		ids[f.target.ID] = true

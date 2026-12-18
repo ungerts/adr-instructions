@@ -148,3 +148,188 @@ func TestReferenceExcludes(t *testing.T) {
 		t.Errorf("stdout=%q", r.stdout)
 	}
 }
+
+// managedBody returns the content between the managed-section markers.
+func managedBody(t *testing.T, content string) string {
+	t.Helper()
+	region, found, err := instructions.Locate([]byte(content))
+	if err != nil || !found {
+		t.Fatalf("no managed section (%v) in:\n%s", err, content)
+	}
+	return string(region.Body)
+}
+
+// TestReferenceMavenCompatibilityIsByteIdentical verifies that with
+// --compat maven the managed section is byte-identical to the plugin's
+// expected output.
+func TestReferenceMavenCompatibilityIsByteIdentical(t *testing.T) {
+	for _, tc := range []struct{ name, target, path string }{
+		{"github-copilot-default", "github-copilot", ".github/copilot-instructions.md"},
+		{"claude-default", "claude-code", "CLAUDE.md"},
+		{"agents-md-default", "agents-md", "AGENTS.md"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := copyFixture(t, tc.name)
+			assertCode(t, run(t, nil, "generate", "--root", root, "--target", tc.target, "--compat", "maven"), 0)
+			got := managedBody(t, readFile(t, filepath.Join(root, tc.path)))
+			want := strings.ReplaceAll(readFile(t, filepath.Join(root, "expected-managed.md")), "\r\n", "\n")
+			if got != want {
+				t.Errorf("managed section differs:\n--- got ---\n%s\n--- want ---\n%s", got, want)
+			}
+			assertCode(t, run(t, nil, "check", "--root", root, "--target", tc.target, "--compat", "maven"), 0)
+		})
+	}
+}
+
+func TestReferenceCustomPattern(t *testing.T) {
+	root := copyFixture(t, "custom-pattern")
+	r := run(t, nil, "generate", "--root", root, "--target", "claude-code", "--include", "**/ADR-*.md")
+	assertCode(t, r, 0)
+	content := readFile(t, filepath.Join(root, "CLAUDE.md"))
+	if !strings.Contains(content, "### Use Java") ||
+		!strings.Contains(content, "Source: `docs/decisions/ADR-0001-use-java.md`") ||
+		strings.Contains(content, "Random Note") {
+		t.Errorf("content:\n%s", content)
+	}
+}
+
+func TestReferenceMultipleAndAllTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		targets []string
+		paths   []string
+	}{
+		{"multiple-targets", []string{"github-copilot", "claude-code"}, []string{".github/copilot-instructions.md", "CLAUDE.md"}},
+		{"all-targets", []string{"github-copilot", "claude-code", "agents-md"}, []string{".github/copilot-instructions.md", "CLAUDE.md", "AGENTS.md"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := copyFixture(t, tc.name)
+			args := []string{"generate", "--root", root}
+			for _, target := range tc.targets {
+				args = append(args, "--target", target)
+			}
+			r := run(t, nil, args...)
+			assertCode(t, r, 0)
+			first := managedBody(t, readFile(t, filepath.Join(root, tc.paths[0])))
+			if !strings.Contains(first, "### Use Java") || !strings.Contains(first, "### Use PostgreSQL") {
+				t.Errorf("content:\n%s", first)
+			}
+			for _, p := range tc.paths[1:] {
+				content := readFile(t, filepath.Join(root, p))
+				if managedBody(t, content) != first {
+					t.Errorf("%s: managed body differs", p)
+				}
+				if strings.HasPrefix(content, "---") {
+					t.Errorf("%s carries YAML frontmatter", p)
+				}
+			}
+			for _, p := range tc.paths {
+				if !strings.Contains(r.stderr, p+": created") {
+					t.Errorf("%s not reported as created: %q", p, r.stderr)
+				}
+			}
+			if overlap := strings.Contains(r.stderr, "overlapping-copilot-instructions"); overlap != (tc.name == "all-targets") {
+				t.Errorf("overlap diagnostic = %v: %q", overlap, r.stderr)
+			}
+		})
+	}
+}
+
+func TestReferenceReproducible(t *testing.T) {
+	root := copyFixture(t, "reproducible")
+	r := run(t, nil, "generate", "--root", root, "--target", "claude-code")
+	assertCode(t, r, 0)
+	if !strings.Contains(r.stderr, "CLAUDE.md: created") {
+		t.Errorf("stderr=%q", r.stderr)
+	}
+	first := readFile(t, filepath.Join(root, "CLAUDE.md"))
+	r = run(t, nil, "generate", "--root", root, "--target", "claude-code")
+	assertCode(t, r, 0)
+	if !strings.Contains(r.stderr, "CLAUDE.md: unchanged") || readFile(t, filepath.Join(root, "CLAUDE.md")) != first {
+		t.Errorf("second run rewrote the file: %q", r.stderr)
+	}
+}
+
+func TestReferenceProtectAndOverwriteExistingFile(t *testing.T) {
+	root := copyFixture(t, "protect-existing-file")
+	original := readFile(t, filepath.Join(root, "CLAUDE.md"))
+	r := run(t, nil, "generate", "--root", root, "--target", "claude-code")
+	assertCode(t, r, ExitError)
+	if !strings.Contains(r.stderr, "--overwrite-existing-file") || readFile(t, filepath.Join(root, "CLAUDE.md")) != original {
+		t.Errorf("hand-written file not protected: %q", r.stderr)
+	}
+
+	root = copyFixture(t, "overwrite-existing-file")
+	assertCode(t, run(t, nil, "generate", "--root", root, "--target", "claude-code", "--overwrite-existing-file", "--compat", "maven"), 0)
+	content := readFile(t, filepath.Join(root, "CLAUDE.md"))
+	if !strings.HasPrefix(content, instructions.StartMarker+"\n") || !strings.HasSuffix(content, instructions.EndMarker+"\n") ||
+		!strings.Contains(content, instructions.LegacyGeneratedMarker) || !strings.Contains(content, "### Use Java") ||
+		strings.Contains(content, "Old hand-written instructions") {
+		t.Errorf("content:\n%s", content)
+	}
+}
+
+func TestReferenceCheckStaleAndCurrent(t *testing.T) {
+	root := copyFixture(t, "check-stale")
+	original := readFile(t, filepath.Join(root, "CLAUDE.md"))
+	r := run(t, nil, "check", "--root", root, "--target", "claude-code", "--show-diff", "--compat", "maven")
+	assertCode(t, r, ExitDrift)
+	for _, want := range []string{"stale", "out of date", "adr-instructions generate",
+		"--- CLAUDE.md (committed)", "+++ CLAUDE.md (expected)", "This managed section is deliberately stale.", "#### Decision"} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("missing %q in %q", want, r.stderr)
+		}
+	}
+	if strings.Contains(r.stderr, "Hand written notes that check must not touch.") {
+		t.Error("diff includes text outside the markers")
+	}
+	if readFile(t, filepath.Join(root, "CLAUDE.md")) != original {
+		t.Error("check modified the file")
+	}
+
+	root = copyFixture(t, "check-current")
+	assertCode(t, run(t, nil, "generate", "--root", root, "--target", "claude-code"), 0)
+	r = run(t, nil, "check", "--root", root, "--target", "claude-code")
+	assertCode(t, r, 0)
+	if !strings.Contains(r.stderr, "up to date") {
+		t.Errorf("stderr=%q", r.stderr)
+	}
+}
+
+func TestReferenceManagedSectionInitializeAndMalformed(t *testing.T) {
+	root := copyFixture(t, "managed-section-initialize")
+	assertCode(t, run(t, nil, "generate", "--root", root, "--target", "claude-code", "--initialize-managed-section"), 0)
+	content := readFile(t, filepath.Join(root, "CLAUDE.md"))
+	if !strings.HasPrefix(content, "# Hand written project instructions\n") || !strings.Contains(content, "### Use Java") ||
+		strings.Index(content, "Use constructor injection everywhere.") > strings.Index(content, instructions.StartMarker) ||
+		!strings.Contains(content, instructions.EndMarker) {
+		t.Errorf("content:\n%s", content)
+	}
+
+	root = copyFixture(t, "managed-section-malformed")
+	original := readFile(t, filepath.Join(root, "CLAUDE.md"))
+	r := run(t, nil, "generate", "--root", root, "--target", "claude-code")
+	assertCode(t, r, ExitError)
+	if !strings.Contains(r.stderr, "start marker without end marker") || readFile(t, filepath.Join(root, "CLAUDE.md")) != original {
+		t.Errorf("stderr=%q", r.stderr)
+	}
+}
+
+// TestReferenceNoADRs adapts the plugin's failOnNoAdrs=false fixture: this
+// tool fails without --allow-empty and writes nothing; with --allow-empty it
+// writes instructions stating that no decisions are included.
+func TestReferenceNoADRs(t *testing.T) {
+	root := copyFixture(t, "no-adrs")
+	r := run(t, nil, "generate", "--root", root, "--target", "claude-code")
+	assertCode(t, r, ExitError)
+	if _, err := os.Stat(filepath.Join(root, "CLAUDE.md")); err == nil {
+		t.Error("file written without ADRs")
+	}
+	if _, err := os.Stat(filepath.Join(root, ".github", "copilot-instructions.md")); err == nil {
+		t.Error("copilot instructions written without ADRs")
+	}
+	assertCode(t, run(t, nil, "generate", "--root", root, "--target", "claude-code", "--allow-empty"), 0)
+	if !strings.Contains(readFile(t, filepath.Join(root, "CLAUDE.md")), "No architecture decisions are currently included.") {
+		t.Error("empty note missing")
+	}
+}

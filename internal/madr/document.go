@@ -21,6 +21,66 @@ type ADR struct {
 	Decision     string
 	Consequences string
 	Confirmation string
+
+	// Date and DecisionMakers are the frontmatter values "date" and
+	// "decision-makers", as written; empty when absent.
+	Date           string
+	DecisionMakers []string
+
+	// Findings are content warnings about the selected sections (for example
+	// relative links). They are reported by Validate for included ADRs only.
+	Findings []Diagnostic
+}
+
+// Options configures parsing. The zero value uses the English MADR section
+// names.
+type Options struct {
+	// DecisionOutcome, Consequences and Confirmation list the accepted names
+	// of the respective sections. An empty list means the MADR default.
+	DecisionOutcome []string
+	Consequences    []string
+	Confirmation    []string
+}
+
+// Default section names.
+const (
+	DefaultDecisionOutcome = "Decision Outcome"
+	DefaultConsequences    = "Consequences"
+	DefaultConfirmation    = "Confirmation"
+)
+
+func (o Options) names() (decision, consequences, confirmation []string) {
+	pick := func(names []string, def string) []string {
+		if len(names) == 0 {
+			return []string{def}
+		}
+		return names
+	}
+	return pick(o.DecisionOutcome, DefaultDecisionOutcome),
+		pick(o.Consequences, DefaultConsequences),
+		pick(o.Confirmation, DefaultConfirmation)
+}
+
+// Validate reports empty names and names used for more than one section.
+func (o Options) Validate() error {
+	seen := map[string]string{}
+	d, c, f := o.names()
+	for _, group := range []struct {
+		section string
+		names   []string
+	}{{"decisionOutcome", d}, {"consequences", c}, {"confirmation", f}} {
+		for _, name := range group.names {
+			n := normalizeHeading(name)
+			if n == "" {
+				return fmt.Errorf("%s: section names must not be empty", group.section)
+			}
+			if other, ok := seen[n]; ok && other != group.section {
+				return fmt.Errorf("section name %q is used for both %s and %s", name, other, group.section)
+			}
+			seen[n] = group.section
+		}
+	}
+	return nil
 }
 
 // Severity classifies a diagnostic.

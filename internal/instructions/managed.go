@@ -55,15 +55,20 @@ var (
 )
 
 // GeneratedContent returns the content the tool owns for body: the generated
-// marker, a blank line and the canonical body.
-func GeneratedContent(body string) string {
-	return GeneratedMarker + "\n\n" + body
+// marker of the style (GeneratedMarker, or LegacyGeneratedMarker for
+// StyleMaven), a blank line and the canonical body.
+func GeneratedContent(body string, style Style) string {
+	marker := GeneratedMarker
+	if style == StyleMaven {
+		marker = LegacyGeneratedMarker
+	}
+	return marker + "\n\n" + body
 }
 
 // ManagedBlock returns the complete managed section for body, with LF line
 // endings and a trailing newline.
-func ManagedBlock(body string) string {
-	return StartMarker + "\n" + GeneratedContent(body) + EndMarker + "\n"
+func ManagedBlock(body string, style Style) string {
+	return StartMarker + "\n" + GeneratedContent(body, style) + EndMarker + "\n"
 }
 
 // Region is a located managed section. Offsets are byte offsets into the file.
@@ -129,22 +134,28 @@ func splitLines(content []byte) []lineSpan {
 	return lines
 }
 
-// ApplyOptions authorises changes to files without a managed section.
+// ApplyOptions controls how generated content is written into a file.
 type ApplyOptions struct {
 	Mode WriteMode
+	// Style selects the generated marker (see GeneratedContent).
+	Style Style
 	// InitializeManagedSection appends a managed section to an existing file
 	// that has none.
 	InitializeManagedSection bool
 	// OverwriteExistingFile replaces an existing, manually maintained file.
 	OverwriteExistingFile bool
+	// NewFilePrefix is written before the generated content whenever the
+	// whole file is produced by the tool (new, empty, migrated, overwritten
+	// or replace-file); see Target.NewFilePrefix.
+	NewFilePrefix string
 }
 
 // Apply computes the new content of an instruction file. existing is the
 // current content, or nil when the file does not exist. body is the canonical
-// instruction body. Apply never fails for a missing file.
+// instruction body. Apply never fails for a missing or empty file.
 //
 // Managed-section mode:
-//   - New file: the managed section only.
+//   - New or empty file: the managed section only.
 //   - Valid managed section: only the marker lines and the lines between them
 //     are replaced; all bytes before and after are preserved exactly.
 //   - No markers, but a generated marker (legacy whole-file output, including
@@ -154,30 +165,34 @@ type ApplyOptions struct {
 //     (replace the whole file) is set.
 //
 // Replace-file mode writes the generated content as the whole file. An
-// existing file without a generated marker is protected unless
+// existing, non-empty file without a generated marker is protected unless
 // OverwriteExistingFile is set.
 //
 // The newline convention of an existing file (CRLF if it contains any CRLF,
 // otherwise LF) is used for the generated lines.
 func Apply(existing []byte, body string, opts ApplyOptions) ([]byte, error) {
+	// A trailing lone CR counts as CRLF: completing it with LF when a section
+	// is appended creates a CRLF line ending.
 	nl := "\n"
-	if bytes.Contains(existing, []byte("\r\n")) {
+	if bytes.Contains(existing, []byte("\r\n")) || bytes.HasSuffix(existing, []byte("\r")) {
 		nl = "\r\n"
 	}
 	convert := func(s string) []byte {
 		return []byte(strings.ReplaceAll(s, "\n", nl))
 	}
+	empty := len(existing) == 0
 
 	if opts.Mode == ReplaceFile {
-		if existing != nil && !hasGeneratedMarker(existing) && !opts.OverwriteExistingFile {
+		if !empty && !hasGeneratedMarker(existing) && !opts.OverwriteExistingFile {
 			return nil, fmt.Errorf("%w: it has no generated marker; refusing to replace it (use --overwrite-existing-file to replace it)", ErrUnmanagedFile)
 		}
-		return convert(GeneratedContent(body)), nil
+		return convert(opts.NewFilePrefix + GeneratedContent(body, opts.Style)), nil
 	}
 
-	block := convert(ManagedBlock(body))
-	if existing == nil {
-		return block, nil
+	block := ManagedBlock(body, opts.Style)
+	whole := convert(opts.NewFilePrefix + block)
+	if empty {
+		return whole, nil
 	}
 
 	region, found, err := Locate(existing)
@@ -187,26 +202,28 @@ func Apply(existing []byte, body string, opts ApplyOptions) ([]byte, error) {
 	if found {
 		out := make([]byte, 0, len(existing)+len(block))
 		out = append(out, existing[:region.Start]...)
-		out = append(out, block...)
+		out = append(out, convert(block)...)
 		return append(out, existing[region.End:]...), nil
 	}
 
 	switch {
 	case hasGeneratedMarker(existing):
-		return block, nil
+		return whole, nil
 	case opts.InitializeManagedSection:
 		out := append([]byte{}, existing...)
-		if len(out) > 0 {
-			if !bytes.HasSuffix(out, []byte("\n")) {
-				out = append(out, nl...)
-			}
-			if !endsWithBlankLine(out) {
-				out = append(out, nl...)
-			}
+		switch {
+		case bytes.HasSuffix(out, []byte("\n")):
+		case bytes.HasSuffix(out, []byte("\r")):
+			out = append(out, '\n')
+		default:
+			out = append(out, nl...)
 		}
-		return append(out, block...), nil
+		if !endsWithBlankLine(out) {
+			out = append(out, nl...)
+		}
+		return append(out, convert(block)...), nil
 	case opts.OverwriteExistingFile:
-		return block, nil
+		return whole, nil
 	}
 	return nil, fmt.Errorf("%w: it has no managed section (add the markers, or use --initialize-managed-section or --overwrite-existing-file)", ErrUnmanagedFile)
 }
@@ -235,71 +252,73 @@ const (
 	Uninitialized
 )
 
-// String returns a short description of the state.
+// String returns the identifier of the state, as used in JSON reports.
 func (s CheckState) String() string {
 	switch s {
 	case Current:
-		return "up to date"
+		return "up-to-date"
 	case Missing:
 		return "missing"
 	case Stale:
 		return "stale"
 	case Malformed:
-		return "malformed managed section"
+		return "malformed"
 	default:
-		return "no managed section"
+		return "uninitialized"
 	}
 }
 
 // CheckResult describes the comparison of one instruction file.
 type CheckResult struct {
 	State CheckState
-	// Actual and Expected are the compared, normalised texts (LF line
-	// endings, surrounding whitespace removed); set for Current and Stale.
-	Actual, Expected string
-	// Err explains a Malformed state.
+	// Expected is the content generate would write; set for Missing,
+	// Current and Stale.
+	Expected []byte
+	// Err explains a Malformed or Uninitialized state.
 	Err error
 }
 
 // Check compares existing file content (nil when the file does not exist)
-// with the content Apply would produce for body. Only the managed section is
-// compared in managed-section mode, so edits outside it never count as drift;
-// the whole file is compared in replace-file mode. Line-ending style and
-// surrounding whitespace are ignored.
-func Check(existing []byte, body string, mode WriteMode) CheckResult {
-	if existing == nil {
-		return CheckResult{State: Missing}
-	}
-	expected := normalizeForCheck(GeneratedContent(body))
-	compare := func(actual string) CheckResult {
-		state := Stale
-		if actual == expected {
-			state = Current
-		}
-		return CheckResult{State: state, Actual: actual, Expected: expected}
-	}
-
-	if mode == ReplaceFile {
-		return compare(normalizeForCheck(string(existing)))
-	}
-	region, found, err := Locate(existing)
+// with the content Apply produces for the same options. The comparison is
+// exact: a file is Current if and only if generate would leave it
+// unchanged. Content outside a valid managed section never causes drift,
+// because Apply preserves it.
+func Check(existing []byte, body string, opts ApplyOptions) CheckResult {
+	expected, err := Apply(existing, body, opts)
 	switch {
-	case err != nil:
+	case errors.Is(err, ErrMalformedManagedSection):
 		return CheckResult{State: Malformed, Err: err}
-	case found:
-		return compare(normalizeForCheck(string(region.Body)))
-	case hasGeneratedMarker(existing):
-		// Legacy whole-file output: generate migrates it.
-		r := compare(normalizeForCheck(string(existing)))
-		r.State = Stale
-		return r
+	case err != nil:
+		return CheckResult{State: Uninitialized, Err: err}
+	case existing == nil:
+		return CheckResult{State: Missing, Expected: expected}
+	case bytes.Equal(existing, expected):
+		return CheckResult{State: Current, Expected: expected}
 	}
-	return CheckResult{State: Uninitialized}
+	return CheckResult{State: Stale, Expected: expected}
 }
 
-func normalizeForCheck(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	return strings.TrimSpace(strings.ReplaceAll(s, "\r", "\n"))
+// DriftDiff returns a unified diff explaining a Stale result. When both the
+// existing and the expected content have a managed section, only the
+// sections are compared, so manually maintained text never appears in the
+// diff. Line endings are normalised to LF for display.
+func DriftDiff(existing, expected []byte, name string, maxLines int) string {
+	a, b := existing, expected
+	if ra, okA, _ := Locate(existing); okA {
+		if rb, okB, _ := Locate(expected); okB {
+			a, b = ra.Body, rb.Body
+		}
+	}
+	return UnifiedDiff(lf(a), lf(b), name+" (committed)", name+" (expected)", maxLines)
+}
+
+func lf(b []byte) string {
+	s := strings.ReplaceAll(string(b), "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	if s != "" && !strings.HasSuffix(s, "\n") {
+		s += "\n"
+	}
+	return s
 }
 
 // CheckContent reports ADR content that would make managed sections

@@ -113,6 +113,11 @@ func (p Policy) Includes(s Status) bool {
 	if p.IncludeNonAccepted || s.Class == StatusMissing {
 		return true
 	}
+	return p.accepts(s)
+}
+
+// accepts reports whether s is listed in the accepted statuses.
+func (p Policy) accepts(s Status) bool {
 	raw := strings.ToLower(s.Raw)
 	class := s.Class.String()
 	for _, accepted := range p.AcceptedStatuses {
