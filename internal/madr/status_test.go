@@ -29,6 +29,12 @@ func TestParseStatus(t *testing.T) {
 		{"not accepted", StatusUnrecognized},
 		{"draft", StatusUnrecognized},
 		{"approved", StatusUnrecognized},
+		{"partially superseded by ADR-0084", StatusSuperseded},
+		{"Partly accepted", StatusAccepted},
+		{"partially", StatusUnrecognized},
+		{"partially approved", StatusUnrecognized},
+		{"()", StatusUnrecognized},
+		{",accepted", StatusUnrecognized},
 	}
 	for _, tt := range tests {
 		got := ParseStatus(tt.raw)
@@ -135,5 +141,40 @@ func TestValidateReportsFindingsOnlyForIncludedADRs(t *testing.T) {
 	diags := Validate(adrs, Policy{AcceptedStatuses: DefaultAcceptedStatuses})
 	if !reflect.DeepEqual(diags, []Diagnostic{finding}) {
 		t.Errorf("got %v", diags)
+	}
+}
+
+func TestParseStatusQualifier(t *testing.T) {
+	for raw, want := range map[string]string{
+		"partially superseded by ADR-0084": "partially",
+		"partly, deprecated":               "partly",
+		"partially approved":               "",
+		"superseded by ADR-0084":           "",
+	} {
+		if got := ParseStatus(raw).Qualifier; got != want {
+			t.Errorf("ParseStatus(%q).Qualifier = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestValidateQualifiedStatus(t *testing.T) {
+	adrs := []ADR{
+		{Title: "A", Source: "a.md", Decision: "x", Status: ParseStatus("partially superseded by ADR-0084")},
+		{Title: "B", Source: "b.md", Decision: "x", Status: ParseStatus("partly accepted")},
+	}
+	var got []string
+	for _, d := range Validate(adrs, Policy{AcceptedStatuses: DefaultAcceptedStatuses}) {
+		got = append(got, d.String())
+	}
+	want := []string{
+		`info: a.md: ADR has the qualified status "partially superseded by ADR-0084", which is treated as superseded and excluded; add the full status value to the accepted statuses to include it [qualified-status]`,
+		`info: b.md: ADR has the qualified status "partly accepted", which is treated as accepted and included [qualified-status]`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got:\n%s", strings.Join(got, "\n"))
+	}
+	p := Policy{AcceptedStatuses: []string{"accepted", "partially superseded by ADR-0084"}}
+	if !p.Includes(adrs[0].Status) {
+		t.Error("full value in accepted statuses does not include the ADR")
 	}
 }

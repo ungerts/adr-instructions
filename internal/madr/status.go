@@ -1,6 +1,9 @@
 package madr
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // StatusClass is the normalised lifecycle class of an ADR status.
 type StatusClass int
@@ -43,7 +46,15 @@ type Status struct {
 	// Raw is the trimmed original value; empty when the status is missing.
 	Raw   string
 	Class StatusClass
+	// Qualifier is a recognised qualifier that precedes the keyword, such as
+	// "partially" in "partially superseded by ADR-0084", lower-cased; empty
+	// when there is none.
+	Qualifier string
 }
+
+// statusQualifiers are words that may precede a status keyword. They narrow
+// the status without changing its class.
+var statusQualifiers = []string{"partially", "partly"}
 
 // ParseStatus classifies a raw frontmatter status value.
 //
@@ -52,14 +63,18 @@ type Status struct {
 // keywords. "supersede" is accepted as a synonym of "superseded". This keeps
 // values such as "superseded by ADR-0009" recognisable without broad
 // substring matching: "accepted-ish" or "not accepted" are unrecognised.
+// A qualifier such as "partially" may precede the keyword ("partially
+// superseded by ADR-0084" is superseded, with qualifier "partially").
 func ParseStatus(raw string) Status {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return Status{Class: StatusMissing}
 	}
-	word := strings.ToLower(raw)
-	if i := strings.IndexFunc(word, isStatusDelimiter); i >= 0 {
-		word = word[:i]
+	word, rest := firstStatusWord(strings.ToLower(raw))
+	qualifier := ""
+	if slices.Contains(statusQualifiers, word) {
+		qualifier = word
+		word, _ = firstStatusWord(strings.TrimLeftFunc(rest, isStatusDelimiter))
 	}
 	class := StatusUnrecognized
 	switch word {
@@ -74,7 +89,18 @@ func ParseStatus(raw string) Status {
 	case "superseded", "supersede":
 		class = StatusSuperseded
 	}
-	return Status{Raw: raw, Class: class}
+	if class == StatusUnrecognized {
+		qualifier = ""
+	}
+	return Status{Raw: raw, Class: class, Qualifier: qualifier}
+}
+
+// firstStatusWord splits s at its first status delimiter.
+func firstStatusWord(s string) (word, rest string) {
+	if i := strings.IndexFunc(s, isStatusDelimiter); i >= 0 {
+		return s[:i], s[i:]
+	}
+	return s, ""
 }
 
 func isStatusDelimiter(r rune) bool {

@@ -16,6 +16,8 @@ import (
 //   - custom-status (info): included ADR with an unrecognised status, i.e.
 //     one that was listed in the accepted statuses explicitly.
 //   - unknown-status (warning): excluded ADR with an unrecognised status.
+//   - qualified-status (info): ADR whose status keyword is preceded by a
+//     qualifier such as "partially", included or not.
 //   - empty-decision-outcome (warning): included ADR whose Decision Outcome,
 //     Consequences and Confirmation are all empty.
 //   - the findings recorded by Parse (relative-link, heading-level-conflict,
@@ -44,6 +46,13 @@ func Validate(adrs []ADR, p Policy) []Diagnostic {
 		case !included && a.Status.Class == StatusUnrecognized:
 			diags = append(diags, Diagnostic{Code: "unknown-status", Severity: Warning, Source: a.Source,
 				Message: fmt.Sprintf("ADR has unknown status %q and is excluded; add it to the accepted statuses to include it", a.Status.Raw)})
+		case a.Status.Qualifier != "":
+			effect := "excluded; add the full status value to the accepted statuses to include it"
+			if included {
+				effect = "included"
+			}
+			diags = append(diags, Diagnostic{Code: "qualified-status", Severity: Info, Source: a.Source,
+				Message: fmt.Sprintf("ADR has the qualified status %q, which is treated as %s and %s", a.Status.Raw, a.Status.Class, effect)})
 		}
 		if included && a.Decision == "" && a.Consequences == "" && a.Confirmation == "" {
 			diags = append(diags, Diagnostic{Code: "empty-decision-outcome", Severity: Warning, Source: a.Source,

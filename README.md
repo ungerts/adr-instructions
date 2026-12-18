@@ -355,6 +355,12 @@ Classification: the value is trimmed and lower-cased, and its first word
 `superseded by ADR-0009` is *superseded*. `accepted-ish` or `not accepted`
 are unrecognised. `supersede` is accepted as a synonym.
 
+A qualifier `partially` or `partly` before the keyword is skipped:
+`partially superseded by ADR-0084` is *superseded* and reported as
+`qualified-status` info, which says whether the ADR is included. To include
+such an ADR, add its full status value to `acceptedStatuses`; adding the class
+(`superseded`) would include every superseded ADR.
+
 | Status | Default behaviour |
 |---|---|
 | `accepted` | included |
@@ -412,6 +418,7 @@ text.
 | `misplaced-subsection` | warning | included ADR has a `Consequences`, consequence-part or `Confirmation` heading that is not a `###` inside Decision Outcome |
 | `unknown-subsection` | warning | included ADR has a `###` subsection of Decision Outcome that is neither Consequences, a consequence part nor Confirmation, and `sections.decisionOutcomeSubsections` is `ignore`; its content is not projected |
 | `unknown-status` | warning | unrecognised status, excluded |
+| `qualified-status` | info | status keyword preceded by `partially` or `partly`; classified by the keyword |
 | `placeholder-title` | warning | included ADR whose H1 title is a template placeholder such as `{short title}`, usually a MADR template that is not excluded |
 | `duplicate-identifier` | warning | several files share the leading digits of their file name |
 | `duplicate-title` | warning | several ADRs share a title (case-insensitive) |
