@@ -293,6 +293,9 @@ func ParseDocument(source string, content []byte, opts Options) (Document, []Dia
 			}
 		}
 	}
+	for id, diags := range doc.content {
+		doc.content[id] = bundleHeadingConflicts(id, diags)
+	}
 
 	// Consequences, consequence-part and Confirmation headings that are not
 	// H3s inside Decision Outcome are not selected as such. The message names
@@ -414,6 +417,42 @@ func contentFindings(b block, body []byte, source string, line int, core bool) [
 		return ast.WalkContinue, nil
 	})
 	return diags
+}
+
+// bundleHeadingConflicts reduces the heading-level-conflict findings of one
+// section to one finding per heading level, at the first such heading, with
+// the number of headings in the message. In Considered Options and Pros and
+// Cons of the Options, MADR puts one level-3 heading per option, so these
+// are reported as info rather than as a warning.
+func bundleHeadingConflicts(id SectionID, diags []Diagnostic) []Diagnostic {
+	counts := map[string]int{}
+	for _, d := range diags {
+		if d.Code == "heading-level-conflict" {
+			counts[d.Message]++
+		}
+	}
+	var out []Diagnostic
+	for _, d := range diags {
+		if d.Code != "heading-level-conflict" {
+			out = append(out, d)
+			continue
+		}
+		n := counts[d.Message]
+		if n == 0 {
+			continue
+		}
+		counts[d.Message] = 0 // report each level once
+		level3 := strings.Contains(d.Message, "level-3")
+		if level3 && (id == SectionProsAndCons || id == SectionConsideredOptions) {
+			d.Severity = Info
+			d.Message += "; MADR uses one '###' heading per option in this section"
+		}
+		if n > 1 {
+			d.Message += fmt.Sprintf(" (%d such headings in %s; the first is at this line)", n, id)
+		}
+		out = append(out, d)
+	}
+	return out
 }
 
 // isRelativeDestination reports whether a link destination is a relative

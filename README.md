@@ -303,7 +303,10 @@ Parsing rules:
   `heading-level-conflict` warning, because it has the same level as the
   generated `#### Decision` headings. In an additional section selected by a
   view (which ends only at the next H1 or H2), a level-3 heading is reported
-  too, because it has the level of the generated ADR titles.
+  too, because it has the level of the generated ADR titles. Each section and
+  heading level is reported once, at the first heading, with the number of
+  such headings. In Considered Options and Pros and Cons of the Options, where
+  MADR puts one `###` heading per option, the finding is info, not a warning.
 - A `Consequences` or `Confirmation` heading that is not a `###` inside
   Decision Outcome (for example `## Consequences` as a sibling section, or
   `#### Consequences` inside it) is reported as a `misplaced-subsection`
@@ -397,7 +400,7 @@ text.
 | `managed-marker-in-content` | error | content selected by the view contains a managed-section marker |
 | `empty-decision-outcome` | warning | included ADR whose Decision Outcome, Consequences and Confirmation are all empty |
 | `relative-link` | warning | selected content of an included ADR contains a relative link or image, which is copied unchanged |
-| `heading-level-conflict` | warning | selected content of an included ADR contains a top-level `####` heading, or a `###` heading in a selected additional section |
+| `heading-level-conflict` | warning (info for `###` in `consideredOptions` and `prosAndCons`) | selected content of an included ADR contains a top-level `####` heading, or a `###` heading in a selected additional section; one finding per section and level |
 | `misplaced-subsection` | warning | included ADR has a `Consequences`, consequence-part or `Confirmation` heading that is not a `###` inside Decision Outcome |
 | `unknown-subsection` | warning | included ADR has a `###` subsection of Decision Outcome that is neither Consequences, a consequence part nor Confirmation, and `sections.decisionOutcomeSubsections` is `ignore`; its content is not projected |
 | `unknown-status` | warning | unrecognised status, excluded |
@@ -1225,8 +1228,9 @@ by both tools as far as the plugin preserves them.
 - Section names are English unless configured with `sections`.
 - Relative links in selected content are not rewritten (only reported).
 - Heading levels inside selected content are not adjusted (only reported).
-  MADR's `### <option>` headings under Pros and Cons therefore cause
-  `heading-level-conflict` warnings in views that select `prosAndCons`.
+  MADR's `### <option>` headings under Pros and Cons therefore appear at the
+  level of the ADR titles in views that select `prosAndCons` (reported as
+  `heading-level-conflict` info).
 - Views cannot detect constraints written in arbitrary prose; only the
   sections listed in [Views](#views) are recognised.
 - `misplaced-subsection` messages describe the legacy projection.

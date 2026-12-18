@@ -1,6 +1,7 @@
 package madr
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -276,5 +277,29 @@ func TestParseSectionID(t *testing.T) {
 		if _, err := ParseSectionID(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+}
+
+func TestHeadingLevelConflictsAreBundled(t *testing.T) {
+	src := "# T\n\n## Considered Options\n\n### A\n\n## Decision Outcome\n\nChosen option: A.\n\n#### One\n\n#### Two\n\n## Pros and Cons of the Options\n\n### A\n\nGood.\n\n### B\n\nBad.\n\n### C\n\nBad.\n\n## More Information\n\n### Links\n\n### Notes\n"
+	doc, diags := ParseDocument("x.md", []byte(src), Options{})
+	if HasErrors(diags) {
+		t.Fatal(diags)
+	}
+	got := doc.Findings([]SectionID{SectionDecision, SectionConsideredOptions, SectionProsAndCons, SectionMoreInformation})
+	var lines []string
+	for _, d := range got {
+		if d.Code == "heading-level-conflict" {
+			lines = append(lines, fmt.Sprintf("%d %s %s", d.Line, d.Severity, d.Message))
+		}
+	}
+	want := []string{
+		"5 info selected content contains a level-3 heading, which appears at the same level as the generated ADR title headings; MADR uses one '###' heading per option in this section",
+		"11 warning selected content contains a level-4 heading, which appears at the same level as the generated '#### Decision' headings (2 such headings in decision; the first is at this line)",
+		"17 info selected content contains a level-3 heading, which appears at the same level as the generated ADR title headings; MADR uses one '###' heading per option in this section (3 such headings in prosAndCons; the first is at this line)",
+		"31 warning selected content contains a level-3 heading, which appears at the same level as the generated ADR title headings (2 such headings in moreInformation; the first is at this line)",
+	}
+	if !reflect.DeepEqual(lines, want) {
+		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
 }
