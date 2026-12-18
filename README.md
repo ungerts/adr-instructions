@@ -32,6 +32,7 @@ verification tools.
 
 - [Relationship to the Maven plugin](#relationship-to-the-maven-plugin)
 - [Design principles](#design-principles)
+- [Architecture overview](#architecture-overview)
 - [Installation](#installation)
 - [Quick start](#quick-start)
 - [Commands](#commands)
@@ -74,6 +75,45 @@ thresholds. Differences are listed in
   `-` means standard input.
 - Source ADRs are never modified. Manually maintained instructions are never
   silently overwritten.
+
+## Architecture overview
+
+```mermaid
+flowchart TB
+    adrs["MADR documents<br/>docs/decisions/*.md<br/>single source of truth"]
+
+    subgraph model["Canonical model"]
+        doc["Canonical ADR model<br/>parsed and validated once"]
+    end
+
+    subgraph views["Views: what is projected"]
+        impl["Implementation view"]
+        review["Review view"]
+        verify["Verification view"]
+    end
+
+    subgraph delivery["Targets and streams: where it is delivered"]
+        claude["CLAUDE.md"]
+        reviewmd["review.md"]
+        stdout["JSON / stdout"]
+    end
+
+    adrs --> doc
+    doc --> impl & review & verify
+    impl -. example .-> claude
+    review -. example .-> reviewmd
+    verify -. example .-> stdout
+```
+
+Views define what architectural context is projected, while
+targets define where it is delivered. A single ADR collection
+can serve multiple agents through independently configurable,
+deterministic projections.
+
+The view names and the dashed mappings are examples. Views are defined in the
+configuration, and any view can be bound to any target (`targetViews`) or
+selected with `--view` on the command line. Every view keeps the decision,
+consequences and constraints; see [Views](#views) and [Targets](#targets).
 
 ## Installation
 
