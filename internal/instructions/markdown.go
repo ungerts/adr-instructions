@@ -112,6 +112,31 @@ func ADRMarkdown(a madr.ADR, opts RenderOptions) string {
 }
 
 func writeADR(b *strings.Builder, a madr.ADR, opts RenderOptions) {
+	writeADRHeader(b, a, opts)
+	for _, s := range []struct{ name, body string }{
+		{"Decision", a.Decision},
+		{"Consequences", a.Consequences},
+		{"Confirmation", a.Confirmation},
+	} {
+		writeSection(b, s.name, s.body)
+	}
+}
+
+// writeSection writes one generated section; empty sections are omitted.
+func writeSection(b *strings.Builder, name, body string) {
+	if body == "" {
+		return
+	}
+	b.WriteString("\n#### ")
+	b.WriteString(name)
+	b.WriteString("\n\n")
+	b.WriteString(body)
+	b.WriteString("\n")
+}
+
+// writeADRHeader writes the title, source, status and optional metadata of
+// an ADR.
+func writeADRHeader(b *strings.Builder, a madr.ADR, opts RenderOptions) {
 	b.WriteString("### ")
 	b.WriteString(a.Title)
 	b.WriteString("\n\nSource: ")
@@ -142,20 +167,6 @@ func writeADR(b *strings.Builder, a madr.ADR, opts RenderOptions) {
 			b.WriteString(strings.Join(spans, ", "))
 			b.WriteString("\n")
 		}
-	}
-	for _, s := range []struct{ name, body string }{
-		{"Decision", a.Decision},
-		{"Consequences", a.Consequences},
-		{"Confirmation", a.Confirmation},
-	} {
-		if s.body == "" {
-			continue
-		}
-		b.WriteString("\n#### ")
-		b.WriteString(s.name)
-		b.WriteString("\n\n")
-		b.WriteString(s.body)
-		b.WriteString("\n")
 	}
 }
 

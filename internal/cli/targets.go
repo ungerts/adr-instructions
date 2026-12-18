@@ -3,6 +3,8 @@ package cli
 import (
 	"fmt"
 
+	"github.com/spf13/cobra"
+
 	"github.com/ungerts/adr-instructions/internal/config"
 	"github.com/ungerts/adr-instructions/internal/instructions"
 	"github.com/ungerts/adr-instructions/internal/madr"
@@ -12,6 +14,8 @@ import (
 // targetFile is a resolved instruction file.
 type targetFile struct {
 	target instructions.Target
+	// view selects the content delivered to the target.
+	view instructions.View
 	// path is absolute; display is relative to the root with forward slashes.
 	path, display string
 }
@@ -64,6 +68,35 @@ func planTargets(root string, s config.Settings, output string, in inputs) ([]ta
 	return files, nil
 }
 
+// assignViews resolves the view of every target and rejects views that the
+// output format cannot represent. It returns the distinct views in target
+// order.
+func assignViews(cmd *cobra.Command, o *options, s config.Settings, files []targetFile) ([]instructions.View, error) {
+	var views []instructions.View
+	for i := range files {
+		v, err := o.targetView(cmd, s, files[i].target.ID)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkCompatibility(s, v, files[i].target.ID); err != nil {
+			return nil, err
+		}
+		files[i].view = v
+		views = append(views, v)
+	}
+	return distinctViews(views...), nil
+}
+
+// renderBodies renders the instruction body of each view once, keyed by view
+// name.
+func renderBodies(docs []madr.Document, views []instructions.View, s config.Settings) map[string]string {
+	bodies := map[string]string{}
+	for _, v := range views {
+		bodies[v.Name()] = instructions.ViewMarkdown(docs, v, renderOptions(s))
+	}
+	return bodies
+}
+
 // fileContent returns the generated content owned by the tool for a file in
 // the given write mode, as used for line counting.
 func fileContent(body string, s config.Settings) string {
@@ -76,13 +109,14 @@ func fileContent(body string, s config.Settings) string {
 // targetDiagnostics reports target-dependent findings. The line count is the
 // number of lines of generated content the tool owns in the file (managed
 // block including markers, or the whole file in replace-file mode); manually
-// maintained content is not counted.
-func targetDiagnostics(files []targetFile, body string, s config.Settings) []madr.Diagnostic {
+// maintained content is not counted. Each target is measured with the body
+// of its own view.
+func targetDiagnostics(files []targetFile, bodies map[string]string, s config.Settings) []madr.Diagnostic {
 	var diags []madr.Diagnostic
-	lines := instructions.LineCount(fileContent(body, s))
 	ids := map[string]bool{}
 	for _, f := range files {
 		ids[f.target.ID] = true
+		lines := instructions.LineCount(fileContent(bodies[f.view.Name()], s))
 		if f.target.LineLimit > 0 && lines > f.target.LineLimit {
 			diags = append(diags, madr.Diagnostic{
 				Code: "line-threshold-exceeded", Severity: madr.Warning, Source: f.display,

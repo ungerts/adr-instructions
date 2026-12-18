@@ -19,11 +19,15 @@ Nothing is written to standard output and no file is modified.
 Without an argument, every ADR in the source directory is validated. With a
 file argument, or "-" for standard input, only that document is validated.
 
+Content diagnostics refer to the sections selected by the view: --view, else
+defaultView, else legacy. Target bindings and instruction files are not read.
+
 Target-dependent diagnostics (line-threshold-exceeded,
 overlapping-copilot-instructions) are reported only by generate and check.`,
 		Example: `  adr-instructions validate
   adr-instructions validate --source docs/decisions --fail-on-warnings
   adr-instructions validate docs/decisions/0001.md
+  adr-instructions validate --view architecture
   cat docs/decisions/0001.md | adr-instructions validate - --source-name docs/decisions/0001.md`,
 		Args: args(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, a []string) error {
@@ -35,6 +39,7 @@ overlapping-copilot-instructions) are reported only by generate and check.`,
 	o.addSourceNameFlag(cmd)
 	o.addStatusFlags(cmd)
 	o.addFailOnWarningsFlag(cmd)
+	o.addViewFlag(cmd)
 	return cmd
 }
 
@@ -55,6 +60,13 @@ func runValidate(cmd *cobra.Command, o *options, a []string) error {
 	if err != nil {
 		return err
 	}
+	view, err := o.commandView(cmd, s)
+	if err != nil {
+		return err
+	}
+	if err := checkCompatibility(s, view, ""); err != nil {
+		return err
+	}
 
 	var in inputs
 	switch {
@@ -69,7 +81,7 @@ func runValidate(cmd *cobra.Command, o *options, a []string) error {
 		return err
 	}
 
-	result := analyze(in, s)
+	result := analyze(in, s, view)
 	stderr := cmd.ErrOrStderr()
 	reportDiagnostics(cmd, result.diags)
 	errs, warns := madr.Counts(result.diags)

@@ -21,9 +21,16 @@ Diagnostics go to standard error. Files are never modified.
 Use "-" to read the document from standard input; --source-name then sets the
 source identifier (default "stdin"). An ADR excluded by its status produces
 empty Markdown output or JSON null, an informational diagnostic and exit
-code 0.`,
+code 0.
+
+--view selects the sections to print (default: defaultView from the
+configuration, else legacy). Request a compact view first and a more
+comprehensive one when more rationale is needed; both come from the same ADR.`,
 		Example: `  adr-instructions extract docs/decisions/0001-use-postgresql.md
   adr-instructions extract docs/decisions/0001.md --format json | jq '.decision'
+  adr-instructions extract docs/decisions/0001.md --view implementation
+  adr-instructions extract docs/decisions/0001.md --view review --format json
+  git show HEAD:docs/decisions/0001.md | adr-instructions extract - --view review --source-name docs/decisions/0001.md
   cat docs/decisions/0001.md | adr-instructions extract -
   git show HEAD:docs/decisions/0001.md | adr-instructions extract - --source-name docs/decisions/0001.md`,
 		Args: args(cobra.ExactArgs(1)),
@@ -36,6 +43,7 @@ code 0.`,
 	o.addStatusFlags(cmd)
 	o.addFormatFlag(cmd)
 	o.addRenderFlags(cmd)
+	o.addViewFlag(cmd)
 	cmd.Flags().StringVar(&o.output, "output", "-", `output destination; only "-" (standard output) is supported`)
 	return cmd
 }
@@ -56,6 +64,13 @@ func runExtract(cmd *cobra.Command, o *options, arg string) error {
 	if err != nil {
 		return err
 	}
+	view, err := o.commandView(cmd, s)
+	if err != nil {
+		return err
+	}
+	if err := checkCompatibility(s, view, ""); err != nil {
+		return err
+	}
 
 	var in inputs
 	if readsStdin {
@@ -67,8 +82,8 @@ func runExtract(cmd *cobra.Command, o *options, arg string) error {
 		return err
 	}
 
-	result := analyze(in, s)
-	var adr *madr.ADR
+	result := analyze(in, s, view)
+	var adr *madr.Document
 	if len(result.included) == 1 {
 		adr = &result.included[0]
 	} else if len(result.all) == 1 {
@@ -85,12 +100,12 @@ func runExtract(cmd *cobra.Command, o *options, arg string) error {
 
 	var out []byte
 	if o.format == "json" {
-		out, err = instructions.DecisionJSONBytes(adr)
+		out, err = instructions.ViewDecisionJSONBytes(adr, view)
 		if err != nil {
 			return err
 		}
 	} else if adr != nil {
-		out = []byte(instructions.ADRMarkdown(*adr, renderOptions(s)))
+		out = []byte(instructions.ViewADRMarkdown(*adr, view, renderOptions(s)))
 	}
 	return writeOutput(cmd.OutOrStdout(), out)
 }

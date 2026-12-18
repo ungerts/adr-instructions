@@ -99,31 +99,78 @@ func readSources(root string, s config.Settings, stdin io.Reader, sourceName str
 
 // analysis is the result of parsing, validating and selecting ADRs.
 type analysis struct {
-	all      []madr.ADR
-	included []madr.ADR
+	all      []madr.Document
+	included []madr.Document
 	diags    []madr.Diagnostic
 }
 
-// analyze parses every document, validates the collection and selects the
-// included ADRs. Every command uses this function, so extraction rules and
-// validation are identical across commands.
-func analyze(in inputs, s config.Settings) analysis {
+// analyze parses every document once, validates the projections of the
+// given views (the legacy view when none is given) and selects the included
+// ADRs. Every command uses this function, so extraction rules and validation
+// are identical across commands.
+//
+// Diagnostics are, in order: discovery findings; per document the parse
+// errors or the projection errors of any view (duplicate-section,
+// managed-marker-in-content); then, per view, the status, content and
+// collection findings of madr.Validate for that view's selection. A
+// diagnostic already reported for an earlier view is not repeated. With the
+// legacy view alone the result is that of the original single projection.
+func analyze(in inputs, s config.Settings, views ...instructions.View) analysis {
+	if len(views) == 0 {
+		views = []instructions.View{instructions.LegacyView()}
+	}
 	p := policy(s)
 	var a analysis
 	a.diags = append(a.diags, in.diags...)
 	for _, doc := range in.docs {
-		adr, diags := madr.Parse(doc.source, doc.content, s.Sections)
+		d, diags := madr.ParseDocument(doc.source, doc.content, s.Sections)
 		if !madr.HasErrors(diags) {
-			diags = append(diags, instructions.CheckContent(adr)...)
+			var checks [][]madr.Diagnostic
+			for _, v := range views {
+				checks = append(checks, instructions.CheckProjection(d, v))
+			}
+			diags = append(diags, union(checks)...)
 		}
 		a.diags = append(a.diags, diags...)
 		if !madr.HasErrors(diags) {
-			a.all = append(a.all, adr)
+			a.all = append(a.all, d)
 		}
 	}
-	a.diags = append(a.diags, madr.Validate(a.all, p)...)
-	a.included, _ = madr.Select(a.all, p)
+	var validations [][]madr.Diagnostic
+	for _, v := range views {
+		adrs := make([]madr.ADR, len(a.all))
+		for i, d := range a.all {
+			adrs[i] = instructions.ProjectedADR(d, v)
+		}
+		validations = append(validations, madr.Validate(adrs, p))
+	}
+	a.diags = append(a.diags, union(validations)...)
+	for _, d := range a.all {
+		if p.Includes(d.Status) {
+			a.included = append(a.included, d)
+		}
+	}
 	return a
+}
+
+// union concatenates diagnostic lists, dropping entries of a later list that
+// already occur in an earlier one. Repetitions within one list are kept.
+func union(lists [][]madr.Diagnostic) []madr.Diagnostic {
+	var out []madr.Diagnostic
+	seen := map[madr.Diagnostic]bool{}
+	for _, list := range lists {
+		var fresh []madr.Diagnostic
+		for _, d := range list {
+			if !seen[d] {
+				fresh = append(fresh, d)
+			}
+		}
+		for _, d := range fresh {
+			seen[d] = true
+		}
+		out = append(out, fresh...)
+	}
+	return out
 }
 
 // gate fails when diagnostics contain errors, or warnings with

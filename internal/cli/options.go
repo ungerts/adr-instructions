@@ -35,6 +35,7 @@ type options struct {
 	dryRun, showDiff   bool
 	compat             string
 	showMetadata       bool
+	view               string
 }
 
 func (o *options) addRootFlags(cmd *cobra.Command) {

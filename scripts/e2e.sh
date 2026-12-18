@@ -108,4 +108,38 @@ rm docs/decisions/0003-broken.md
 grep -q 'goroutine' ../pipe.err && fail "stack trace on closed pipe"
 pass "closed pipe"
 
+# Views: the example repository derives several projections from one ADR.
+cd "$work"
+cp -R "$here/docs/examples/views" views
+cd views
+adr=docs/decisions/0001-use-postgresql.md
+adr_sum="$(cksum < "$adr")"
+
+"$bin" extract "$adr" --view implementation > impl.md
+grep -q '^#### Anti-Patterns$' impl.md || fail "implementation view"
+grep -q 'Considered Options' impl.md && fail "unselected section in implementation view"
+"$bin" extract "$adr" --view architecture 2>/dev/null | grep -q '^#### Considered Options (background, not approved)$' || fail "architecture view"
+pass "progressive disclosure with extract --view"
+
+"$bin" extract "$adr" --view review --format json \
+  | jq -e '.view == "review" and .selectedSections[0:3] == ["decision","consequences","constraints"] and (.sections | has("antiPatterns")) and (.sections | has("patterns") | not)' >/dev/null \
+  || fail "JSON view projection"
+cat "$adr" | "$bin" extract - --view review --source-name "$adr" --format json | jq -e ".source == \"$adr\"" >/dev/null || fail "stdin view"
+"$bin" generate --output - --view review --format json | jq -e '.decisions[] | .view == "review"' >/dev/null || fail "collection view JSON"
+"$bin" generate --output - | grep -q '^View:' && fail "default stdout output is not legacy"
+pass "JSON views and stdin"
+
+"$bin" generate --dry-run > dry.txt 2>/dev/null
+grep -q 'docs/agent-context/review.md: would create' dry.txt || fail "view target dry run"
+[ ! -e AGENTS.md ] || fail "dry run created a file"
+"$bin" generate 2>/dev/null
+grep -q '^View: `implementation`$' CLAUDE.md || fail "CLAUDE.md view"
+grep -q '^View: `review`$' docs/agent-context/review.md || fail "review target view"
+grep -q '^View:' AGENTS.md && fail "AGENTS.md is not legacy"
+expect_code 0 "$bin" check
+expect_code 2 "$bin" check --view legacy
+expect_code 1 "$bin" generate --output - --view review --compat maven
+[ "$(cksum < "$adr")" = "$adr_sum" ] || fail "source ADR modified"
+pass "targets with different views"
+
 echo "All end-to-end checks passed."

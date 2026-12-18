@@ -1,0 +1,69 @@
+# Example: different views derived from the same ADR collection.
+# Run from this directory, for example:
+#   adr-instructions generate --output - --view implementation
+#   adr-instructions extract docs/decisions/0001-use-postgresql.md --view review
+#   adr-instructions generate --dry-run
+
+source: docs/decisions
+
+# Without --view and without a target binding, the legacy projection is used.
+defaultView: legacy
+
+views:
+  planning:
+    description: Architecture context for planning agents
+    includeSections:
+      - context
+      - decisionDrivers
+      - consideredOptions
+      - confirmation
+
+  implementation:
+    description: Instructions for implementation agents
+    includeSections:
+      - patterns
+      - antiPatterns
+      - agentGuidance
+      - implementationReferences
+
+  review:
+    description: Architecture compliance review
+    includeSections:
+      - antiPatterns
+      - confirmation
+      - implementationReferences
+
+  verification:
+    description: Architecture verification and testing
+    includeSections:
+      - confirmation
+      - implementationReferences
+
+  architecture:
+    description: Comprehensive architecture context
+    includeSections:
+      - context
+      - decisionDrivers
+      - consideredOptions
+      - confirmation
+      - patterns
+      - antiPatterns
+      - agentGuidance
+      - implementationReferences
+      - prosAndCons
+      - moreInformation
+
+customTargets:
+  - id: review-context
+    path: docs/agent-context/review.md
+
+# Each target receives the view bound here; --view overrides all bindings.
+targetViews:
+  agents-md: legacy
+  claude-code: implementation
+  review-context: review
+
+targets:
+  - agents-md
+  - claude-code
+  - review-context

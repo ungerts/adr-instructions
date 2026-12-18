@@ -12,8 +12,9 @@ import (
 
 // Target is a repository-level instruction file for a coding agent. Targets
 // differ only in their default location, optional size-warning threshold and
-// optional prefix for new files; the instruction body is identical for every
-// target.
+// optional prefix for new files. The instruction body depends only on the
+// view selected for the target (see View); targets with the same view receive
+// the same body.
 type Target struct {
 	ID string
 	// Path is the default output path relative to the repository root,

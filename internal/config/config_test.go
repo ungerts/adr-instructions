@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/ungerts/adr-instructions/internal/instructions"
+	"github.com/ungerts/adr-instructions/internal/madr"
 )
 
 func TestParseFullConfiguration(t *testing.T) {
@@ -173,7 +174,7 @@ func TestParseRejectsInvalidNewKeys(t *testing.T) {
 		"empty section list":         "sections: {consequences: []}\n",
 		"empty section name":         "sections: {consequences: ['']}\n",
 		"section name used twice":    "sections: {consequences: [Confirmation]}\n",
-		"unknown section key":        "sections: {context: [x]}\n",
+		"unknown section key":        "sections: {rationale: [x]}\n",
 		"empty chosen-option prefix": "sections: {chosenOption: [' ']}\n",
 		"show metadata wrong type":   "showMetadata: sometimes\n",
 	}
@@ -181,5 +182,96 @@ func TestParseRejectsInvalidNewKeys(t *testing.T) {
 		if _, err := Parse([]byte(data)); err == nil {
 			t.Errorf("%s: accepted %q", name, data)
 		}
+	}
+}
+
+const viewsConfig = `
+defaultView: planning
+views:
+  planning:
+    description: Architecture context for planning agents
+    includeSections: [context, decisionDrivers, consideredOptions, confirmation]
+  review:
+    includeSections: [antiPatterns, confirmation]
+  minimal:
+    includeSections: []
+customTargets:
+  - id: review-context
+    path: docs/agent-context/review.md
+targetViews:
+  agents-md: legacy
+  review-context: review
+targets: [agents-md, review-context]
+sections:
+  constraints: [Constraints, Randbedingungen]
+`
+
+func TestParseViews(t *testing.T) {
+	f, err := Parse([]byte(viewsConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := f.Resolve()
+	if s.DefaultView != "planning" || len(s.Views) != 3 {
+		t.Fatalf("got %+v", s)
+	}
+	want := instructions.View{ID: "planning", Description: "Architecture context for planning agents",
+		Include: []madr.SectionID{"context", "decisionDrivers", "consideredOptions", "confirmation"}}
+	if !reflect.DeepEqual(s.Views["planning"], want) {
+		t.Errorf("planning = %+v", s.Views["planning"])
+	}
+	if v := s.Views["minimal"]; v.Include == nil || len(v.Include) != 0 {
+		t.Errorf("explicit empty selection = %#v", v.Include)
+	}
+	if !reflect.DeepEqual(s.TargetViews, map[string]string{"agents-md": "legacy", "review-context": "review"}) {
+		t.Errorf("targetViews = %v", s.TargetViews)
+	}
+	if !reflect.DeepEqual(s.Sections.Additional, map[madr.SectionID][]string{"constraints": {"Constraints", "Randbedingungen"}}) {
+		t.Errorf("section aliases = %v", s.Sections.Additional)
+	}
+}
+
+func TestParseRejectsInvalidViews(t *testing.T) {
+	tests := map[string]string{
+		"redefine legacy":         "views: {legacy: {includeSections: []}}\n",
+		"invalid view id":         "views: {Review: {includeSections: []}}\n",
+		"invalid view id symbol":  "views: {review_1: {includeSections: []}}\n",
+		"missing includeSections": "views: {review: {description: x}}\n",
+		"null includeSections":    "views: {review: {includeSections: }}\n",
+		"unknown section":         "views: {review: {includeSections: [rationale]}}\n",
+		"section wrong case":      "views: {review: {includeSections: [AntiPatterns]}}\n",
+		"duplicate section":       "views: {review: {includeSections: [confirmation, confirmation]}}\n",
+		"unknown view key":        "views: {review: {includeSections: [], extends: legacy}}\n",
+		"views wrong type":        "views: [review]\n",
+		"sections wrong type":     "views: {review: {includeSections: confirmation}}\n",
+		"description wrong type":  "views: {review: {description: [a], includeSections: []}}\n",
+		"duplicate view":          "views:\n  review: {includeSections: []}\n  review: {includeSections: []}\n",
+		"unknown default view":    "defaultView: review\n",
+		"default view wrong type": "defaultView: [legacy]\n",
+		"unknown bound view":      "targetViews: {agents-md: review}\n",
+		"unknown bound target":    "targetViews: {my-agent: legacy}\n",
+		"upper-case bound target": "targetViews: {AGENTS-MD: legacy}\n",
+		"targetViews wrong type":  "targetViews: [agents-md]\n",
+		"empty additional names":  "sections: {patterns: []}\n",
+		"additional names clash":  "sections: {patterns: [Consequences]}\n",
+	}
+	for name, data := range tests {
+		if _, err := Parse([]byte(data)); err == nil {
+			t.Errorf("%s: accepted %q", name, data)
+		}
+	}
+}
+
+func TestViewsAreOptional(t *testing.T) {
+	f, err := Parse([]byte("targets: [agents-md]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := f.Resolve()
+	if s.DefaultView != "" || s.Views != nil || s.TargetViews != nil {
+		t.Errorf("got %+v", s)
+	}
+	if _, err := Parse([]byte("defaultView: legacy\ntargetViews: {agents-md: legacy}\n")); err != nil {
+		t.Errorf("legacy is always available: %v", err)
 	}
 }

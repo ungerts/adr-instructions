@@ -324,12 +324,16 @@ func lf(b []byte) string {
 // CheckContent reports ADR content that would make managed sections
 // ambiguous: any selected line containing a managed-section marker.
 func CheckContent(a madr.ADR) []madr.Diagnostic {
-	for _, field := range []string{a.Title, a.Decision, a.Consequences, a.Confirmation} {
+	return markerCheck(a.Source, []string{a.Title, a.Decision, a.Consequences, a.Confirmation})
+}
+
+func markerCheck(source string, fields []string) []madr.Diagnostic {
+	for _, field := range fields {
 		if strings.Contains(field, StartMarker) || strings.Contains(field, EndMarker) {
 			return []madr.Diagnostic{{
 				Code:     "managed-marker-in-content",
 				Severity: madr.Error,
-				Source:   a.Source,
+				Source:   source,
 				Message:  "ADR content contains an adr-instructions managed-section marker, which would corrupt generated instruction files",
 			}}
 		}

@@ -50,11 +50,17 @@ structural projection of each decision's title, status, Decision Outcome,
 Consequences and Confirmation, copied verbatim. Nothing is summarised,
 paraphrased or inferred, and no network access or language model is used.
 
+Views select which ADR sections are delivered, for example more rationale for
+a planning agent or patterns and anti-patterns for an implementation agent.
+They are defined in the configuration file and chosen with --view or per
+target; the built-in "legacy" view is the default projection above.
+
 Use "-" as a file argument to read a single ADR from standard input.`,
 		Example: `  adr-instructions extract docs/decisions/0001-use-postgresql.md
   cat docs/decisions/0001.md | adr-instructions extract - --format json
   adr-instructions generate --target agents-md --target claude-code
   adr-instructions generate --output -
+  adr-instructions generate --output - --view implementation
   adr-instructions check
   adr-instructions validate --fail-on-warnings`,
 		Version:       Version(),

@@ -1,0 +1,26 @@
+{
+  "title": "Use PostgreSQL",
+  "status": "accepted",
+  "source": "docs/decisions/0001-use-postgresql.md",
+  "date": "2026-01-01",
+  "decisionMakers": [
+    "Architecture Team"
+  ],
+  "view": "review",
+  "selectedSections": [
+    "decision",
+    "consequences",
+    "constraints",
+    "antiPatterns",
+    "confirmation",
+    "implementationReferences"
+  ],
+  "decision": "Chosen option: PostgreSQL.",
+  "consequences": "- Database migrations must be version controlled.",
+  "confirmation": "Database integration tests verify persistence behavior.",
+  "sections": {
+    "constraints": "- Production schema changes must use migrations.",
+    "antiPatterns": "- Manual production schema changes.",
+    "implementationReferences": ""
+  }
+}

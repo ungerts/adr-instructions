@@ -23,7 +23,9 @@ instruction files on disk. Nothing is modified.
 
 The comparison is exact: a target is up to date if and only if generate, with
 the same settings, would leave the file unchanged. Edits outside the managed
-section never cause drift, because generate preserves them.
+section never cause drift, because generate preserves them. Views are
+resolved exactly as by generate, so each target is compared with the content
+of its own view.
 
 With --format json, a report is written to standard output:
   {"upToDate": bool, "targets": [{"target", "path", "state", "message", "diff"}]}
@@ -35,6 +37,7 @@ stale (instruction drift), 1 for validation errors, malformed managed
 sections, files without a managed section and other failures.`,
 		Example: `  adr-instructions check
   adr-instructions check --target agents-md
+  adr-instructions check --target review-context
   adr-instructions check --show-diff
   adr-instructions check --format json`,
 		Args: args(cobra.NoArgs),
@@ -50,6 +53,7 @@ sections, files without a managed section and other failures.`,
 	o.addRenderFlags(cmd)
 	o.addStatusFlags(cmd)
 	o.addFailOnWarningsFlag(cmd)
+	o.addViewFlag(cmd)
 	cmd.Flags().BoolVar(&o.initialize, "initialize-managed-section", false, "expect generate to append a managed section to files that have none")
 	o.addWriteModeFlag(cmd)
 	cmd.Flags().BoolVar(&o.overwrite, "overwrite-existing-file", false, "expect generate to replace files that are not managed by adr-instructions")
@@ -93,10 +97,14 @@ func runCheck(cmd *cobra.Command, o *options) error {
 	if err != nil {
 		return err
 	}
+	views, err := assignViews(cmd, o, s, files)
+	if err != nil {
+		return err
+	}
 
-	result := analyze(in, s)
-	body := instructions.Markdown(result.included, renderOptions(s))
-	result.diags = append(result.diags, targetDiagnostics(files, body, s)...)
+	result := analyze(in, s, views...)
+	bodies := renderBodies(result.included, views, s)
+	result.diags = append(result.diags, targetDiagnostics(files, bodies, s)...)
 	reportDiagnostics(cmd, result.diags)
 	if err := gate(result.diags, s.FailOnWarnings); err != nil {
 		return err
@@ -113,7 +121,7 @@ func runCheck(cmd *cobra.Command, o *options) error {
 			report.Targets = append(report.Targets, tc)
 			continue
 		}
-		r := instructions.Check(existing, body, applyOptions(s, f.target))
+		r := instructions.Check(existing, bodies[f.view.Name()], applyOptions(s, f.target))
 		tc.State = r.State.String()
 		switch r.State {
 		case instructions.Current:

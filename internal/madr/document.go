@@ -41,6 +41,11 @@ type Options struct {
 	Consequences    []string
 	Confirmation    []string
 
+	// Additional lists the accepted names of the additional H2 sections (see
+	// AdditionalSectionIDs) by identifier. A missing or empty entry means the
+	// default heading name (DefaultHeading).
+	Additional map[SectionID][]string
+
 	// ChosenOption lists the prefixes with which the lead text of Decision
 	// Outcome is expected to start (MADR: `Chosen option: "…", because …`).
 	// nil means DefaultChosenOptionPrefixes; an empty, non-nil list disables
@@ -78,7 +83,21 @@ func (o Options) names() (decision, consequences, confirmation []string) {
 		pick(o.Confirmation, DefaultConfirmation)
 }
 
-// Validate reports empty names and names used for more than one section.
+// additionalNames returns the accepted names of an additional section and
+// whether they were configured explicitly.
+func (o Options) additionalNames(id SectionID) (names []string, explicit bool) {
+	if names := o.Additional[id]; len(names) > 0 {
+		return names, true
+	}
+	return []string{DefaultHeading(id)}, false
+}
+
+// Validate reports empty names, names used for more than one section and
+// unknown additional section identifiers.
+//
+// A default name of an additional section that equals a configured name of
+// Decision Outcome, Consequences or Confirmation is not a conflict: the
+// legacy section takes precedence, so existing configurations stay valid.
 func (o Options) Validate() error {
 	seen := map[string]string{}
 	d, c, f := o.names()
@@ -97,12 +116,37 @@ func (o Options) Validate() error {
 			seen[n] = group.section
 		}
 	}
+	for id := range o.Additional {
+		if IsCore(id) || DefaultHeading(id) == "" {
+			return fmt.Errorf("unknown additional section %q", id)
+		}
+	}
+	for _, id := range AdditionalSectionIDs() {
+		names, explicit := o.additionalNames(id)
+		for _, name := range names {
+			n := normalizeHeading(name)
+			if n == "" {
+				return fmt.Errorf("%s: section names must not be empty", id)
+			}
+			other, ok := seen[n]
+			if ok && other != string(id) && (explicit || !isLegacyGroup(other)) {
+				return fmt.Errorf("section name %q is used for both %s and %s", name, other, id)
+			}
+			if !ok {
+				seen[n] = string(id)
+			}
+		}
+	}
 	for _, prefix := range o.ChosenOption {
 		if normalizeHeading(prefix) == "" {
 			return fmt.Errorf("chosenOption: prefixes must not be empty")
 		}
 	}
 	return nil
+}
+
+func isLegacyGroup(section string) bool {
+	return section == "decisionOutcome" || section == "consequences" || section == "confirmation"
 }
 
 // Severity classifies a diagnostic.

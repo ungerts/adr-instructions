@@ -18,6 +18,11 @@ adr-instructions generate --output -
 adr-instructions extract docs/decisions/0001.md --format json | jq '.decision'
 ```
 
+Optional, configurable [views](#views) deliver different sections of the same
+ADRs to different agents, for example patterns and anti-patterns to an
+implementation agent and rationale to a planning agent. Without view
+configuration the output is exactly the original projection.
+
 Generated instructions give agents architectural **context**. They are not
 mechanical enforcement and not a security boundary. Keep enforcing
 architectural constraints with tests, static analysis and architecture
@@ -35,6 +40,7 @@ verification tools.
 - [Validation and diagnostics](#validation-and-diagnostics)
 - [Generated Markdown](#generated-markdown)
 - [JSON output](#json-output)
+- [Views](#views)
 - [Targets](#targets)
 - [Managed sections](#managed-sections)
 - [Standard streams](#standard-streams)
@@ -142,6 +148,9 @@ How they differ:
 Global flag: `--diagnostics-format text|json|github` selects the diagnostics
 format on stderr (see [Validation and diagnostics](#validation-and-diagnostics)).
 
+`extract`, `generate`, `check` and `validate` accept `--view <id>` to select
+which ADR sections are delivered (see [Views](#views)).
+
 `--help` on every command lists its flags and examples. Shell completion
 scripts are available with `adr-instructions completion <shell>`.
 
@@ -205,6 +214,11 @@ adr-instructions generate --compat maven
 
 # Preview changes
 adr-instructions generate --dry-run
+
+# Role-specific views (see Views)
+adr-instructions extract docs/decisions/0001.md --view implementation
+adr-instructions generate --output - --view review --format json | jq '.decisions[]'
+adr-instructions validate --view architecture
 ```
 
 ## Supported MADR format
@@ -255,9 +269,13 @@ Extracted information:
 Date and decision makers appear in the JSON output, and in Markdown only with
 `--show-metadata` / `showMetadata: true`.
 
-Everything else is ignored: Context and Problem Statement, Decision Drivers,
-Considered Options, Pros and Cons, More Information, unknown sections, and
-unknown `###` subsections of Decision Outcome.
+The default (legacy) projection ignores everything else: Context and Problem
+Statement, Decision Drivers, Considered Options, Pros and Cons, More
+Information, unknown sections, and unknown `###` subsections of Decision
+Outcome. [Views](#views) can select the standard sections and optional
+extension sections (`## Patterns`, `## Anti-Patterns`, `## Constraints`,
+`## Agent Guidance`, `## Implementation References`); unknown sections and
+unknown `###` subsections are always ignored.
 
 Parsing rules:
 
@@ -282,7 +300,9 @@ Parsing rules:
   `relative-link` warning.
 - A level-4 heading at the top level of selected content is reported as a
   `heading-level-conflict` warning, because it has the same level as the
-  generated `#### Decision` headings.
+  generated `#### Decision` headings. In an additional section selected by a
+  view (which ends only at the next H1 or H2), a level-3 heading is reported
+  too, because it has the level of the generated ADR titles.
 - A `Consequences` or `Confirmation` heading that is not a `###` inside
   Decision Outcome (for example `## Consequences` as a sibling section, or
   `#### Consequences` inside it) is reported as a `misplaced-subsection`
@@ -350,10 +370,11 @@ text.
 | `missing-decision-outcome` | error | no `## Decision Outcome` |
 | `duplicate-decision-outcome` | error | more than one `## Decision Outcome` (ambiguous) |
 | `duplicate-subsection` | error | more than one `### Consequences` or `### Confirmation` in Decision Outcome |
-| `managed-marker-in-content` | error | selected content contains a managed-section marker |
+| `duplicate-section` | error | an additional section selected by the view occurs more than once (ambiguous); not reported for unselected sections |
+| `managed-marker-in-content` | error | content selected by the view contains a managed-section marker |
 | `empty-decision-outcome` | warning | included ADR whose Decision Outcome, Consequences and Confirmation are all empty |
 | `relative-link` | warning | selected content of an included ADR contains a relative link or image, which is copied unchanged |
-| `heading-level-conflict` | warning | selected content of an included ADR contains a top-level `####` heading |
+| `heading-level-conflict` | warning | selected content of an included ADR contains a top-level `####` heading, or a `###` heading in a selected additional section |
 | `misplaced-subsection` | warning | included ADR has a `Consequences` or `Confirmation` heading that is not a `###` inside Decision Outcome |
 | `unknown-status` | warning | unrecognised status, excluded |
 | `duplicate-identifier` | warning | several files share the leading digits of their file name |
@@ -379,6 +400,11 @@ Rules:
 - Target-dependent diagnostics (`line-threshold-exceeded`,
   `overlapping-copilot-instructions`) are only reported by `generate` (file
   mode) and `check`.
+- Content diagnostics (`relative-link`, `heading-level-conflict`,
+  `managed-marker-in-content`, `duplicate-section`) refer to the content
+  selected by the effective view. When targets use different views, the
+  diagnostics of every view are reported before any file is written; a
+  diagnostic already reported for one view is not repeated for another.
 - No ADR files found is an error unless `--allow-empty` is set. A missing
   source directory is always an error.
 
@@ -491,6 +517,312 @@ Database integration tests verify persistence behavior.
   timestamps or absolute paths.
 - Compatibility: fields may be added in the future. Existing fields will not be
   renamed or change meaning within a major version.
+- With a named view, each decision additionally carries `view`,
+  `selectedSections` and `sections` (see [Views](#views)). The legacy view
+  produces exactly the format above.
+
+## Views
+
+Different agents in a software development lifecycle need different parts of
+an architecture decision. A planning agent needs the rationale and the
+considered options, an implementation agent needs patterns and anti-patterns,
+a review agent needs anti-patterns and verification criteria, and a testing
+agent needs the confirmation criteria. A **view** is a named, declarative
+projection that selects which recognised ADR sections are delivered.
+
+- **MADR** documents are the single source of truth. Views never add, change
+  or summarise content; selected sections are copied verbatim.
+- A **view** decides *what* is delivered.
+- A **target** decides *where* it is delivered (`claude-code` is a target,
+  `implementation` is a view). Views and targets are independent: any target
+  can receive any view.
+
+Views are opt-in. Without view configuration every command behaves exactly as
+before, byte for byte. There is no fixed role model: define the views your
+agents and workflows need.
+
+### Section identifiers
+
+Views select sections by stable, language-independent identifiers. The
+heading names that identify a section in a document are configured separately
+with `sections` (see [Configuration](#configuration)).
+
+| Identifier | Default heading | Kind |
+|---|---|---|
+| `context` | `## Context and Problem Statement` | MADR, background |
+| `decisionDrivers` | `## Decision Drivers` | MADR, background |
+| `consideredOptions` | `## Considered Options` | MADR, background (not approved) |
+| `decision` | `## Decision Outcome` (its lead text) | MADR, always selected |
+| `consequences` | `### Consequences` inside Decision Outcome | MADR, always selected |
+| `confirmation` | `### Confirmation` inside Decision Outcome | MADR |
+| `prosAndCons` | `## Pros and Cons of the Options` | MADR, background (not approved) |
+| `moreInformation` | `## More Information` | MADR, background |
+| `patterns` | `## Patterns` | extension |
+| `antiPatterns` | `## Anti-Patterns` | extension |
+| `constraints` | `## Constraints` | extension, always selected when present |
+| `agentGuidance` | `## Agent Guidance` | extension |
+| `implementationReferences` | `## Implementation References` | extension |
+
+`decision`, `consequences` and `confirmation` keep their existing
+interpretation. Every other section is an optional H2 section whose content
+extends to the next H1 or H2 heading; nested headings, code blocks, tables,
+lists and links are preserved. Headings inside code blocks, block quotes,
+lists or HTML blocks are never section boundaries. Unknown sections are
+ignored.
+
+The **extension sections** are an optional convention of this tool, not part
+of the [MADR specification](https://adr.github.io/madr/). Existing MADR
+documents stay valid without them. They hold human-authored content only;
+the tool never infers them from other prose:
+
+- **Patterns**: preferred implementation approaches.
+- **Anti-Patterns**: approaches to avoid.
+- **Constraints**: explicitly stated architectural requirements.
+- **Agent Guidance**: instructions written by humans for coding agents. It is
+  content to project, never code to execute.
+- **Implementation References**: links to reference implementations, relevant
+  code and supporting documentation.
+
+A realistic example ADR with all of them is in
+[`docs/examples/views/docs/decisions/0001-use-postgresql.md`](docs/examples/views/docs/decisions/0001-use-postgresql.md).
+
+### Mandatory architectural context
+
+Reducing context must not silently remove architectural requirements.
+Therefore every named view:
+
+- always keeps the title, source and status information (status semantics and
+  the non-accepted notes are the same as in the legacy view);
+- always selects `decision`, `consequences` and `constraints`, in this order;
+- then appends its configured sections in their configured order, without
+  duplicates (listing a mandatory section again changes nothing);
+- does not require any section to exist; empty or absent sections are omitted
+  from Markdown.
+
+An explicitly empty `includeSections: []` therefore delivers exactly the
+mandatory context. The tool cannot know whether other prose, for example in
+Context or More Information, contains further constraints. State binding
+requirements in Decision Outcome, Consequences or `## Constraints`.
+
+### Configuration
+
+```yaml
+defaultView: legacy          # optional; default legacy
+
+views:
+  planning:
+    description: Architecture context for planning agents
+    includeSections: [context, decisionDrivers, consideredOptions, confirmation]
+  implementation:
+    description: Instructions for implementation agents
+    includeSections: [patterns, antiPatterns, agentGuidance, implementationReferences]
+  review:
+    description: Architecture compliance review
+    includeSections: [antiPatterns, confirmation, implementationReferences]
+  verification:
+    description: Architecture verification and testing
+    includeSections: [confirmation, implementationReferences]
+  architecture:
+    description: Comprehensive architecture context
+    includeSections:
+      - context
+      - decisionDrivers
+      - consideredOptions
+      - confirmation
+      - patterns
+      - antiPatterns
+      - agentGuidance
+      - implementationReferences
+      - prosAndCons
+      - moreInformation
+
+customTargets:
+  - id: review-context
+    path: docs/agent-context/review.md
+
+targetViews:
+  agents-md: legacy
+  claude-code: implementation
+  review-context: review
+
+targets: [agents-md, claude-code, review-context]
+```
+
+A complete example is in
+[`docs/examples/views/.adr-instructions.yaml`](docs/examples/views/.adr-instructions.yaml).
+
+- `legacy` is built in and reserved. It reproduces the original projection
+  exactly and cannot be redefined.
+- View identifiers start with a lower-case letter and consist of lower-case
+  letters, digits and hyphens. `description` is optional and shown in shell
+  completion; it is not written into instructions.
+- `includeSections` is required and may be empty. Unknown or duplicated
+  section identifiers are rejected.
+- `defaultView` and the values of `targetViews` must name `legacy` or a
+  defined view; the keys of `targetViews` must name built-in or custom
+  targets (lower case). Bindings for targets that are not selected are
+  allowed, and so are unused view definitions.
+- There is no inheritance, expression language or template language.
+
+### Selecting a view
+
+The view is resolved in this order:
+
+1. `--view <id>`. It applies to every selected target of the invocation.
+2. The target's entry in `targetViews` (only `generate` and `check` with
+   instruction files).
+3. `defaultView`.
+4. The built-in `legacy` view.
+
+`extract`, `validate` and `generate --output -` have no target, so they use
+`--view`, then `defaultView`, then `legacy`; `generate --output -` ignores
+target bindings. `validate --view` validates that projection without reading
+or writing instruction files.
+
+```sh
+# Progressive disclosure: start compact, ask for more rationale when needed
+adr-instructions extract docs/decisions/0042.md --view implementation
+adr-instructions extract docs/decisions/0042.md --view architecture
+
+# Whole collection on stdout
+adr-instructions generate --output - --view planning
+adr-instructions generate --output - --view review --format json | jq '.decisions[]'
+
+# Historical version of an ADR
+git show HEAD:docs/decisions/0001.md \
+  | adr-instructions extract - --view review --source-name docs/decisions/0001.md
+
+# One target with its bound view; check compares with that view
+adr-instructions generate --target review-context
+adr-instructions check --target review-context
+```
+
+Include and exclude patterns and status filtering work as before and are
+independent of the view. There is no automatic task classification or
+relevance ranking: the caller chooses the view.
+
+Examples for coding agents:
+
+- **Claude Code**: bind `claude-code: implementation` so `CLAUDE.md` stays
+  short (its 200-line warning applies to the content of the bound view), and
+  let the agent run `adr-instructions extract <adr> --view architecture` when
+  it needs the rationale.
+- **AGENTS.md / GitHub Copilot / Gemini CLI / Cursor**: keep `legacy` or bind
+  any view per target.
+- **Review agents**: generate a custom target such as
+  `docs/agent-context/review.md` with the `review` view, or pipe
+  `generate --output - --view review --format json` into the review tool.
+
+### Generated Markdown of a named view
+
+```markdown
+## Architecture Decisions
+
+(default header)
+
+View: `review`
+
+Decision, Consequences and Constraints state what was decided and must be
+followed. Sections marked as background explain a decision; considered options
+and their pros and cons are evaluated alternatives, not approved decisions.
+
+### Use PostgreSQL
+
+Source: `docs/decisions/0001-use-postgresql.md`
+
+#### Decision
+...
+#### Consequences
+...
+#### Constraints
+...
+#### Anti-Patterns
+...
+#### Confirmation
+...
+```
+
+Sections appear in the resolved order under canonical headings: `Decision`,
+`Consequences`, `Constraints`, `Confirmation`, `Patterns`, `Anti-Patterns`,
+`Agent Guidance`, `Implementation References`, and for explanatory sections
+`Context and Problem Statement (background)`, `Decision Drivers (background)`,
+`More Information (background)`, `Considered Options (background, not
+approved)` and `Pros and Cons of the Options (background, not approved)`.
+Nested headings in the source are copied as written, never shifted; MADR's
+`### <option>` headings under Pros and Cons are therefore reported as
+`heading-level-conflict`. The JSON output keeps each section as a separate
+value, which describes the nesting more precisely.
+
+### JSON of a named view
+
+The fields of the legacy JSON stay, and `view`, `selectedSections` and
+`sections` are added:
+
+```json
+{
+  "title": "Use PostgreSQL",
+  "status": "accepted",
+  "source": "docs/decisions/0001.md",
+  "date": "2026-01-01",
+  "decisionMakers": ["Architecture Team"],
+  "view": "review",
+  "selectedSections": ["decision", "consequences", "constraints", "antiPatterns", "confirmation", "implementationReferences"],
+  "decision": "Chosen option: PostgreSQL.",
+  "consequences": "- Database migrations must be version controlled.",
+  "confirmation": "Database integration tests verify persistence behavior.",
+  "sections": {
+    "constraints": "- Production schema changes must use migrations.",
+    "antiPatterns": "- Manual production schema changes.",
+    "implementationReferences": ""
+  }
+}
+```
+
+- `selectedSections` is the effective selection, including selected sections
+  that are absent in the source.
+- `decision`, `consequences` and `confirmation` keep their meaning. When the
+  view does not select `confirmation`, its value is `""`, not the source
+  content.
+- `sections` holds the selected additional sections in selection order; an
+  absent one is `""`. The three legacy sections are not repeated there.
+- Unselected content never appears. The collection envelope
+  (`{"decisions": [...]}`), `null` for an excluded ADR, encoding, indentation
+  and trailing newline are unchanged.
+
+### Limits and governance
+
+- A view is neither a permission system nor a confidentiality boundary. Every
+  section remains readable in the ADR files, and generated instructions are
+  context, not enforcement.
+- Non-accepted ADRs are shown with their status in every view, exactly as in
+  the legacy view; a view cannot present them as accepted.
+- Views never change ADR status, approve decisions or rewrite ADRs, and the
+  tool does not reconcile decisions with the implementation. Generating
+  instructions does not mean that compliance has been verified.
+- Source references are the ADR paths (or `--source-name`); no Git revisions,
+  line references or implementation references are invented.
+- `--compat maven` supports only the legacy view (see
+  [Compatibility with the Maven plugin](#compatibility-with-the-maven-plugin)).
+
+### Background
+
+The idea of extending ADRs with patterns, anti-patterns and agent-specific
+guidance, and of using architecture decisions throughout an AI-assisted
+software development lifecycle, was inspired by the QCon San Francisco 2026
+presentation "How Netflix Retrofitted Its SDLC for AI Coding Agents". Views,
+section identifiers, the mandatory-section rule, target bindings, the
+extension sections and the JSON format are this project's own design for a
+deterministic, offline CLI. They are not features reported by Netflix, and
+none of Netflix's infrastructure is reproduced. The section structure builds
+on [MADR](https://adr.github.io/madr/).
+
+### Migration
+
+No changes are needed. Existing configuration files, ADRs, CLI invocations,
+generated files and `--compat maven` output stay valid and unchanged. To adopt
+views, add `## Patterns`, `## Constraints` and the other extension sections to
+ADRs where useful, define `views`, and either pass `--view` or bind views to
+targets.
 
 ## Targets
 
@@ -526,8 +858,10 @@ Database integration tests verify persistence behavior.
 
   Two targets that resolve to the same file are rejected.
 
-- `--target` is repeatable. Duplicates are removed and order is kept. Discovery,
-  parsing, validation and rendering run once per invocation.
+- `--target` is repeatable. Duplicates are removed and order is kept. Discovery
+  and parsing run once per invocation; validation and rendering run once per
+  distinct view.
+- Each target can receive its own view (`targetViews`, see [Views](#views)).
 - `--output <path>` overrides the file of a single target. It is rejected with
   several targets.
 - Line counts are the lines of generated content the tool owns: the managed
@@ -644,6 +978,13 @@ sections:
   confirmation: ["Confirmation", "Bestätigung"]
   # Expected start of Decision Outcome; [] disables missing-chosen-option
   chosenOption: ["Chosen option", "Gewählte Option"]
+  # Names of the sections that views can select (see Views), for example
+  constraints: ["Constraints", "Randbedingungen"]
+
+# Views (see Views); all optional
+defaultView: legacy
+views: {}
+targetViews: {}
 ```
 
 | Key | Flag | Default |
@@ -666,8 +1007,17 @@ sections:
 | `sections.consequences` | — | `["Consequences"]` |
 | `sections.confirmation` | — | `["Confirmation"]` |
 | `sections.chosenOption` | — | `["Chosen option", "Chosen alternative", "Selected option"]` |
+| `sections.context`, `.decisionDrivers`, `.consideredOptions`, `.prosAndCons`, `.moreInformation`, `.patterns`, `.antiPatterns`, `.constraints`, `.agentGuidance`, `.implementationReferences` | — | the default heading of the section (see [Views](#views)) |
+| `defaultView` | — | `legacy` |
+| `views` | — | none |
+| `targetViews` | — | none |
+| — | `--view` | see [Selecting a view](#selecting-a-view) |
 
 Section names must not be empty, and one name cannot be used for two sections.
+Section names identify sections in documents; views select them by
+identifier. If a configured name of Decision Outcome, Consequences or
+Confirmation equals the *default* name of an additional section, the legacy
+section takes precedence, so existing configurations stay valid.
 `sections.chosenOption` may be an empty list, which disables the
 `missing-chosen-option` check, but its entries must not be empty.
 Error messages name the first configured name.
@@ -684,8 +1034,8 @@ Error messages name the first configured name.
   current directory. Its source identifier is its root-relative path when it
   lies inside the root.
 - There is no environment-variable configuration and no Git-root detection.
-- `extract` uses the configuration only for status, section, metadata and
-  compatibility settings. `generate --output -` ignores configured targets and
+- `extract` uses the configuration only for status, section, metadata,
+  compatibility and view settings. `generate --output -` ignores configured targets and
   file-writing options.
 - `check` uses the same file-writing options as `generate`
   (`initializeManagedSection`, `overwriteExistingFile`, `writeMode`,
@@ -766,7 +1116,10 @@ validation fails before the comparison, no report is written.
   and is not a regular file, if it is an ADR source, or if it would be
   discovered as one.
 - ADR content containing managed-section markers is rejected, so generated
-  files cannot get ambiguous section boundaries.
+  files cannot get ambiguous section boundaries. This applies to every section
+  a view selects.
+- Views select content; they are not a permission system or confidentiality
+  boundary. Agent Guidance is projected as text and never executed.
 - Source ADRs are never written.
 
 ## Determinism guarantees
@@ -775,6 +1128,8 @@ Canonical output contains no timestamps, host or user names, absolute paths,
 environment-dependent text or locale- or terminal-dependent formatting. It
 always uses LF line endings and UTF-8. ADR order is by source-relative path,
 never by filesystem enumeration order. Diagnostics have a stable order.
+Named views render sections in the resolved selection order, and JSON
+`sections` keep that order; nothing depends on map iteration order.
 
 ## Compatibility with the Maven plugin
 
@@ -811,6 +1166,12 @@ first two and the status-line and empty-collection differences):
 | No ADRs | `failOnNoAdrs=false` skips generation | error, or instructions saying that no decisions are included with `--allow-empty` |
 | Extra | — | JSON output, stdin/stdout modes, `extract`, `validate`, marker-injection and symlink checks, more targets, metadata, configurable section names, `misplaced-subsection` and `missing-chosen-option` diagnostics |
 
+Named views are not part of the Maven plugin's format. `--compat maven` (or
+`compatibility: maven`) works only with the legacy view: if the effective view
+of any selected target, or of `extract`, `validate` or `generate --output -`,
+is a named view, the command fails with a usage error instead of silently
+falling back to legacy. Unused view definitions are allowed.
+
 Byte-for-byte compatibility of whole files is claimed only for the managed
 section with `--compat maven`. Bytes outside the managed section are preserved
 by both tools as far as the plugin preserves them.
@@ -820,6 +1181,11 @@ by both tools as far as the plugin preserves them.
 - Section names are English unless configured with `sections`.
 - Relative links in selected content are not rewritten (only reported).
 - Heading levels inside selected content are not adjusted (only reported).
+  MADR's `### <option>` headings under Pros and Cons therefore cause
+  `heading-level-conflict` warnings in views that select `prosAndCons`.
+- Views cannot detect constraints written in arbitrary prose; only the
+  sections listed in [Views](#views) are recognised.
+- `misplaced-subsection` messages describe the legacy projection.
 - Inputs are buffered completely (16 MiB limit per document).
 - Symbolic links are never followed during discovery, even inside the
   repository.
@@ -837,6 +1203,7 @@ go test -cover ./...
 go test ./internal/instructions -update   # regenerate golden files
 go test ./internal/madr -fuzz FuzzParse -fuzztime 30s
 go test ./internal/instructions -fuzz FuzzApply -fuzztime 30s
+go test ./internal/instructions -fuzz FuzzViewProjection -fuzztime 30s
 bash scripts/e2e.sh ./adr-instructions    # end-to-end shell pipelines (needs jq)
 goreleaser check                          # validate .goreleaser.yaml
 ```
@@ -845,12 +1212,13 @@ Layout:
 
 ```text
 cmd/adr-instructions   entry point (exit code mapping only)
-internal/madr          MADR parsing, status, validation (no I/O)
-internal/instructions  Markdown/JSON rendering, targets, managed sections, diff (no I/O)
+internal/madr          MADR parsing, section model, status, validation (no I/O)
+internal/instructions  views and projection, Markdown/JSON rendering, targets, managed sections, diff (no I/O)
 internal/repository    discovery, globbing, safe reads, atomic writes, path checks
 internal/config        configuration file, defaults, validation
 internal/cli           Cobra commands, flag resolution, streams, exit codes
 testdata               fixtures, including adapted reference fixtures
+docs/examples/views    example ADR and configuration with views
 ```
 
 Release versions are injected with

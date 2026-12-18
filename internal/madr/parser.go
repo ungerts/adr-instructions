@@ -64,9 +64,27 @@ type block struct {
 //     is recorded as info (missing-chosen-option). Findings are ordered by
 //     line.
 func Parse(source string, content []byte, opts Options) (ADR, []Diagnostic) {
-	adr := ADR{Source: source}
-	fail := func(code string, line int, msg string) (ADR, []Diagnostic) {
-		return adr, []Diagnostic{{Code: code, Severity: Error, Source: source, Line: line, Message: msg}}
+	doc, diags := ParseDocument(source, content, opts)
+	return doc.ADR, diags
+}
+
+// ParseDocument parses one MADR document into its canonical model: the
+// legacy projection returned by Parse plus the additional H2 sections (see
+// AdditionalSectionIDs). The errors are those of Parse; the additional
+// sections never cause parse errors.
+//
+// An additional section is an H2 whose name matches the section's names
+// (Options.Additional); its content extends to the next heading of level 1 or
+// 2 and is processed like the legacy sections. An H2 that matches the Decision
+// Outcome names is never an additional section, and a default additional name
+// that equals a name of Consequences or Confirmation is ignored. A section
+// that occurs more than once is recorded and reported by CheckSelection only
+// when it is selected. Unknown sections are ignored.
+func ParseDocument(source string, content []byte, opts Options) (Document, []Diagnostic) {
+	doc := Document{ADR: ADR{Source: source}}
+	adr := &doc.ADR
+	fail := func(code string, line int, msg string) (Document, []Diagnostic) {
+		return doc, []Diagnostic{{Code: code, Severity: Error, Source: source, Line: line, Message: msg}}
 	}
 	decisionNames, consequencesNames, confirmationNames := opts.names()
 
@@ -129,16 +147,20 @@ func Parse(source string, content []byte, opts Options) (ADR, []Diagnostic) {
 		return len(lines)
 	}
 
-	type lineRange struct{ start, end int }
-	ranges := []lineRange{{headings[di].last + 1, sectionEnd(di)}}
+	type lineRange struct {
+		id         SectionID
+		start, end int
+	}
+	ranges := []lineRange{{SectionDecision, headings[di].last + 1, sectionEnd(di)}}
 	adr.Decision = slice(lines, ranges[0].start, ranges[0].end)
 
 	for _, sub := range []struct {
+		id    SectionID
 		names []string
 		dst   *string
 	}{
-		{consequencesNames, &adr.Consequences},
-		{confirmationNames, &adr.Confirmation},
+		{SectionConsequences, consequencesNames, &adr.Consequences},
+		{SectionConfirmation, confirmationNames, &adr.Confirmation},
 	} {
 		var found []int
 		for i := di + 1; i < spanEnd; i++ {
@@ -151,16 +173,53 @@ func Parse(source string, content []byte, opts Options) (ADR, []Diagnostic) {
 				fmt.Sprintf("'## %s' contains more than one '### %s' subsection", decisionNames[0], sub.names[0]))
 		}
 		if len(found) == 1 {
-			r := lineRange{headings[found[0]].last + 1, sectionEnd(found[0])}
+			r := lineRange{sub.id, headings[found[0]].last + 1, sectionEnd(found[0])}
 			ranges = append(ranges, r)
 			*sub.dst = slice(lines, r.start, r.end)
+		}
+	}
+
+	// Additional H2 sections end at the next heading of level 1 or 2.
+	coreNames := append(append(append([]string(nil), decisionNames...), consequencesNames...), confirmationNames...)
+	for i, h := range headings {
+		if h.level != 2 || matchesName(h.plain, decisionNames) {
+			continue
+		}
+		for _, id := range AdditionalSectionIDs() {
+			names, explicit := opts.additionalNames(id)
+			if !matchesName(h.plain, names) || (!explicit && matchesName(h.plain, coreNames)) {
+				continue
+			}
+			if _, dup := doc.Sections[id]; dup {
+				if _, recorded := doc.duplicates[id]; !recorded {
+					if doc.duplicates == nil {
+						doc.duplicates = map[SectionID]int{}
+					}
+					doc.duplicates[id] = docLine(h.first)
+				}
+				break
+			}
+			end := len(lines)
+			if j := indexOf(headings, i+1, len(headings), func(h heading) bool { return h.level <= 2 }); j >= 0 {
+				end = headings[j].first
+			}
+			r := lineRange{id, h.last + 1, end}
+			ranges = append(ranges, r)
+			if doc.Sections == nil {
+				doc.Sections = map[SectionID]string{}
+			}
+			doc.Sections[id] = slice(lines, r.start, r.end)
+			break
 		}
 	}
 
 	for _, b := range blocks {
 		for _, r := range ranges {
 			if b.line >= r.start && b.line < r.end {
-				adr.Findings = append(adr.Findings, contentFindings(b, body, source, docLine(b.line))...)
+				if doc.content == nil {
+					doc.content = map[SectionID][]Diagnostic{}
+				}
+				doc.content[r.id] = append(doc.content[r.id], contentFindings(b, body, source, docLine(b.line), IsCore(r.id))...)
 			}
 		}
 	}
@@ -182,7 +241,7 @@ func Parse(source string, content []byte, opts Options) (ADR, []Diagnostic) {
 			if i > di && i < spanEnd {
 				effect = "its content is included as part of the decision, not as " + sub.kind
 			}
-			adr.Findings = append(adr.Findings, Diagnostic{Code: "misplaced-subsection", Severity: Warning, Source: source,
+			doc.structural = append(doc.structural, Diagnostic{Code: "misplaced-subsection", Severity: Warning, Source: source,
 				Line: docLine(h.first),
 				Message: fmt.Sprintf("'%s %s' is not a '### %s' subsection of '## %s'; %s",
 					strings.Repeat("#", h.level), h.raw, sub.names[0], decisionNames[0], effect)})
@@ -192,14 +251,14 @@ func Parse(source string, content []byte, opts Options) (ADR, []Diagnostic) {
 	if prefixes := opts.chosenOptionPrefixes(); len(prefixes) > 0 &&
 		(adr.Decision != "" || adr.Consequences != "" || adr.Confirmation != "") &&
 		!startsWithChosenOption(blocks, ranges[0].start, ranges[0].end, body, prefixes) {
-		adr.Findings = append(adr.Findings, Diagnostic{Code: "missing-chosen-option", Severity: Info, Source: source,
+		doc.structural = append(doc.structural, Diagnostic{Code: "missing-chosen-option", Severity: Info, Source: source,
 			Line: docLine(headings[di].first),
 			Message: fmt.Sprintf("'## %s' does not start with %q; state the chosen option first so that agents see the decision itself",
 				decisionNames[0], prefixes[0]+": …")})
 	}
 
-	sort.SliceStable(adr.Findings, func(i, j int) bool { return adr.Findings[i].Line < adr.Findings[j].Line })
-	return adr, nil
+	adr.Findings = doc.Findings(LegacySelection)
+	return doc, nil
 }
 
 // startsWithChosenOption reports whether the first top-level block in the
@@ -229,13 +288,22 @@ func startsWithChosenOption(blocks []block, start, end int, body []byte, prefixe
 	return false
 }
 
-// contentFindings reports level-4 headings and relative link destinations in
-// one selected top-level block.
-func contentFindings(b block, body []byte, source string, line int) []Diagnostic {
+// contentFindings reports conflicting headings and relative link
+// destinations in one top-level block of a section. Generated instructions
+// render each ADR as an H3 and each section as an H4, so level-4 headings in
+// any section and level-3 headings in additional sections (core sections
+// cannot contain them) conflict with the generated structure.
+func contentFindings(b block, body []byte, source string, line int, core bool) []Diagnostic {
 	var diags []Diagnostic
-	if h, ok := b.node.(*ast.Heading); ok && h.Level == 4 {
-		diags = append(diags, Diagnostic{Code: "heading-level-conflict", Severity: Warning, Source: source, Line: line,
-			Message: "selected content contains a level-4 heading, which appears at the same level as the generated '#### Decision' headings"})
+	if h, ok := b.node.(*ast.Heading); ok {
+		switch {
+		case h.Level == 4:
+			diags = append(diags, Diagnostic{Code: "heading-level-conflict", Severity: Warning, Source: source, Line: line,
+				Message: "selected content contains a level-4 heading, which appears at the same level as the generated '#### Decision' headings"})
+		case h.Level == 3 && !core:
+			diags = append(diags, Diagnostic{Code: "heading-level-conflict", Severity: Warning, Source: source, Line: line,
+				Message: "selected content contains a level-3 heading, which appears at the same level as the generated ADR title headings"})
+		}
 	}
 	_ = ast.Walk(b.node, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {

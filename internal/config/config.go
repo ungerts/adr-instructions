@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -31,21 +32,31 @@ const DefaultSource = "docs/decisions"
 // File mirrors the configuration file. Pointer and nil-slice fields
 // distinguish absent keys from explicit values.
 type File struct {
-	Source                   *string        `yaml:"source"`
-	Targets                  []string       `yaml:"targets"`
-	AcceptedStatuses         []string       `yaml:"acceptedStatuses"`
-	Include                  []string       `yaml:"include"`
-	Exclude                  []string       `yaml:"exclude"`
-	IncludeNonAccepted       *bool          `yaml:"includeNonAccepted"`
-	FailOnWarnings           *bool          `yaml:"failOnWarnings"`
-	AllowEmpty               *bool          `yaml:"allowEmpty"`
-	InitializeManagedSection *bool          `yaml:"initializeManagedSection"`
-	OverwriteExistingFile    *bool          `yaml:"overwriteExistingFile"`
-	WriteMode                *string        `yaml:"writeMode"`
-	Compatibility            *string        `yaml:"compatibility"`
-	ShowMetadata             *bool          `yaml:"showMetadata"`
-	CustomTargets            []CustomTarget `yaml:"customTargets"`
-	Sections                 *Sections      `yaml:"sections"`
+	Source                   *string               `yaml:"source"`
+	Targets                  []string              `yaml:"targets"`
+	AcceptedStatuses         []string              `yaml:"acceptedStatuses"`
+	Include                  []string              `yaml:"include"`
+	Exclude                  []string              `yaml:"exclude"`
+	IncludeNonAccepted       *bool                 `yaml:"includeNonAccepted"`
+	FailOnWarnings           *bool                 `yaml:"failOnWarnings"`
+	AllowEmpty               *bool                 `yaml:"allowEmpty"`
+	InitializeManagedSection *bool                 `yaml:"initializeManagedSection"`
+	OverwriteExistingFile    *bool                 `yaml:"overwriteExistingFile"`
+	WriteMode                *string               `yaml:"writeMode"`
+	Compatibility            *string               `yaml:"compatibility"`
+	ShowMetadata             *bool                 `yaml:"showMetadata"`
+	CustomTargets            []CustomTarget        `yaml:"customTargets"`
+	Sections                 *Sections             `yaml:"sections"`
+	DefaultView              *string               `yaml:"defaultView"`
+	Views                    map[string]ViewConfig `yaml:"views"`
+	TargetViews              map[string]string     `yaml:"targetViews"`
+}
+
+// ViewConfig defines a named view. IncludeSections is required; an empty list
+// selects the mandatory sections only.
+type ViewConfig struct {
+	Description     string    `yaml:"description"`
+	IncludeSections *[]string `yaml:"includeSections"`
 }
 
 // CustomTarget defines an additional instruction file.
@@ -64,6 +75,41 @@ type Sections struct {
 	// ChosenOption lists the expected prefixes of the Decision Outcome lead;
 	// an empty list disables the missing-chosen-option check.
 	ChosenOption []string `yaml:"chosenOption"`
+
+	// Names of the additional H2 sections that views can select.
+	Context                  []string `yaml:"context"`
+	DecisionDrivers          []string `yaml:"decisionDrivers"`
+	ConsideredOptions        []string `yaml:"consideredOptions"`
+	ProsAndCons              []string `yaml:"prosAndCons"`
+	MoreInformation          []string `yaml:"moreInformation"`
+	Patterns                 []string `yaml:"patterns"`
+	AntiPatterns             []string `yaml:"antiPatterns"`
+	Constraints              []string `yaml:"constraints"`
+	AgentGuidance            []string `yaml:"agentGuidance"`
+	ImplementationReferences []string `yaml:"implementationReferences"`
+}
+
+// additional returns the configured names of the additional sections by
+// section identifier, in canonical order.
+func (s *Sections) additional() []struct {
+	id    madr.SectionID
+	names []string
+} {
+	return []struct {
+		id    madr.SectionID
+		names []string
+	}{
+		{madr.SectionContext, s.Context},
+		{madr.SectionDecisionDrivers, s.DecisionDrivers},
+		{madr.SectionConsideredOptions, s.ConsideredOptions},
+		{madr.SectionProsAndCons, s.ProsAndCons},
+		{madr.SectionMoreInformation, s.MoreInformation},
+		{madr.SectionPatterns, s.Patterns},
+		{madr.SectionAntiPatterns, s.AntiPatterns},
+		{madr.SectionConstraints, s.Constraints},
+		{madr.SectionAgentGuidance, s.AgentGuidance},
+		{madr.SectionImplementationReferences, s.ImplementationReferences},
+	}
 }
 
 // Settings is the resolved configuration.
@@ -85,6 +131,14 @@ type Settings struct {
 	ShowMetadata             bool
 	CustomTargets            []instructions.Target
 	Sections                 madr.Options
+
+	// DefaultView is the view used when neither --view nor a target binding
+	// applies; "" means the legacy view.
+	DefaultView string
+	// Views holds the named views by identifier; nil when none are defined.
+	Views map[string]instructions.View
+	// TargetViews binds target identifiers to view identifiers.
+	TargetViews map[string]string
 }
 
 // Defaults returns the built-in settings.
@@ -198,11 +252,86 @@ func (f File) validate() error {
 				return fmt.Errorf("sections.%s: must not be empty", list.key)
 			}
 		}
+		for _, list := range s.additional() {
+			if list.names != nil && len(list.names) == 0 {
+				return fmt.Errorf("sections.%s: must not be empty", list.id)
+			}
+		}
 		if err := f.sectionOptions().Validate(); err != nil {
 			return fmt.Errorf("sections: %w", err)
 		}
 	}
+	return f.validateViews()
+}
+
+// validateViews checks views, defaultView and targetViews. Errors name the
+// first offending entry in sorted key order, so messages are deterministic.
+func (f File) validateViews() error {
+	views, err := f.views()
+	if err != nil {
+		return err
+	}
+	if f.DefaultView != nil {
+		if _, err := instructions.LookupView(*f.DefaultView, views); err != nil {
+			return fmt.Errorf("defaultView: %w", err)
+		}
+	}
+	for _, target := range sortedKeys(f.TargetViews) {
+		if _, err := instructions.LookupTarget(target, f.customTargets()); err != nil {
+			return fmt.Errorf("targetViews: %w", err)
+		}
+		if target != strings.ToLower(strings.TrimSpace(target)) {
+			return fmt.Errorf("targetViews: target id %q must be written in lower case without surrounding whitespace", target)
+		}
+		if _, err := instructions.LookupView(f.TargetViews[target], views); err != nil {
+			return fmt.Errorf("targetViews.%s: %w", target, err)
+		}
+	}
 	return nil
+}
+
+// views converts and validates the view definitions.
+func (f File) views() (map[string]instructions.View, error) {
+	if f.Views == nil {
+		return nil, nil
+	}
+	views := map[string]instructions.View{}
+	for _, id := range sortedKeys(f.Views) {
+		def := f.Views[id]
+		if id == instructions.LegacyViewID {
+			return nil, fmt.Errorf("views: %q is a reserved built-in view and cannot be redefined", id)
+		}
+		if err := instructions.ValidateViewID(id); err != nil {
+			return nil, fmt.Errorf("views: %w", err)
+		}
+		if def.IncludeSections == nil {
+			return nil, fmt.Errorf("views.%s.includeSections: required (use [] to select only the mandatory sections)", id)
+		}
+		v := instructions.View{ID: id, Description: def.Description, Include: []madr.SectionID{}}
+		seen := map[madr.SectionID]bool{}
+		for _, name := range *def.IncludeSections {
+			sid, err := madr.ParseSectionID(name)
+			if err != nil {
+				return nil, fmt.Errorf("views.%s.includeSections: %w", id, err)
+			}
+			if seen[sid] {
+				return nil, fmt.Errorf("views.%s.includeSections: section %q is listed more than once", id, name)
+			}
+			seen[sid] = true
+			v.Include = append(v.Include, sid)
+		}
+		views[id] = v
+	}
+	return views, nil
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func (f File) customTargets() []instructions.Target {
@@ -217,12 +346,21 @@ func (f File) sectionOptions() madr.Options {
 	if f.Sections == nil {
 		return madr.Options{}
 	}
-	return madr.Options{
+	o := madr.Options{
 		DecisionOutcome: f.Sections.DecisionOutcome,
 		Consequences:    f.Sections.Consequences,
 		Confirmation:    f.Sections.Confirmation,
 		ChosenOption:    f.Sections.ChosenOption,
 	}
+	for _, list := range f.Sections.additional() {
+		if list.names != nil {
+			if o.Additional == nil {
+				o.Additional = map[madr.SectionID][]string{}
+			}
+			o.Additional[list.id] = list.names
+		}
+	}
+	return o
 }
 
 // Resolve applies the file values on top of the defaults.
@@ -257,6 +395,13 @@ func (f File) Resolve() Settings {
 	setBool(&s.ShowMetadata, f.ShowMetadata)
 	s.CustomTargets = f.customTargets()
 	s.Sections = f.sectionOptions()
+	if f.DefaultView != nil {
+		s.DefaultView = *f.DefaultView
+	}
+	s.Views, _ = f.views() // validated by Parse
+	if f.TargetViews != nil {
+		s.TargetViews = f.TargetViews
+	}
 	return s
 }
 
