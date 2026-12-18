@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -224,5 +225,70 @@ func TestMADR2ConsequencePartsAndMavenCompat(t *testing.T) {
 	assertCode(t, r, 0)
 	if !strings.Contains(r.stdout, "##### Positive Consequences") || strings.Contains(r.stdout, "Negative") {
 		t.Errorf("explicit parts in maven compat:\n%s", r.stdout)
+	}
+}
+
+func TestDefaultExcludesAndMissingStatus(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "docs", "decisions")
+	adr := func(title string) string { return "# " + title + "\n\n## Decision Outcome\n\nChosen option: x.\n" }
+	writeFile(t, filepath.Join(dir, "0001-use-a-template-engine.md"), "---\nstatus: accepted\n---\n"+adr("Use a template engine"))
+	writeFile(t, filepath.Join(dir, "0002-no-status.md"), adr("No status"))
+	writeFile(t, filepath.Join(dir, "index.md"), "# Decision Records\n\nList.\n")
+	writeFile(t, filepath.Join(dir, "README.md"), "# Read me\n")
+	writeFile(t, filepath.Join(dir, "adr-template.md"), adr("{short title}"))
+	writeFile(t, filepath.Join(dir, "sub", "template.md"), adr("{short title}"))
+
+	r := run(t, nil, "generate", "--root", root, "--output", "-")
+	assertCode(t, r, 0)
+	if !strings.Contains(r.stdout, "### Use a template engine") || !strings.Contains(r.stdout, "### No status") || strings.Contains(r.stdout, "{short title}") {
+		t.Errorf("default excludes:\n%s\n%s", r.stdout, r.stderr)
+	}
+
+	r = run(t, nil, "generate", "--root", root, "--output", "-", "--missing-status", "exclude")
+	assertCode(t, r, 0)
+	if strings.Contains(r.stdout, "No status") || strings.Contains(r.stderr, "no-status") {
+		t.Errorf("--missing-status exclude:\n%s\n%s", r.stdout, r.stderr)
+	}
+	r = run(t, nil, "extract", "--root", root, filepath.Join(dir, "0002-no-status.md"), "--missing-status", "exclude")
+	assertCode(t, r, 0)
+	if r.stdout != "" || !strings.Contains(r.stderr, "ADR without status is excluded; use --missing-status include") {
+		t.Errorf("extract:\n%s\n%s", r.stdout, r.stderr)
+	}
+	assertCode(t, run(t, nil, "validate", "--root", root, "--missing-status", "maybe"), 1)
+
+	// An explicit exclude list replaces the defaults.
+	writeFile(t, filepath.Join(root, ".adr-instructions.yaml"), "exclude: []\n")
+	r = run(t, nil, "validate", "--root", root)
+	assertCode(t, r, 1)
+	for _, code := range []string{"docs/decisions/index.md: document has no '## Decision Outcome' section", "[placeholder-title]"} {
+		if !strings.Contains(r.stderr, code) {
+			t.Errorf("without default excludes, missing %q:\n%s", code, r.stderr)
+		}
+	}
+	writeFile(t, filepath.Join(root, ".adr-instructions.yaml"), "missingStatus: sometimes\n")
+	assertCode(t, run(t, nil, "validate", "--root", root), 1)
+}
+
+func TestNoStatusSummary(t *testing.T) {
+	root := t.TempDir()
+	for i := 1; i <= 7; i++ {
+		writeFile(t, filepath.Join(root, "docs", "decisions", fmt.Sprintf("%04d.md", i)),
+			fmt.Sprintf("# ADR %d\n\n## Decision Outcome\n\nChosen option: x.\n", i))
+	}
+	r := run(t, nil, "validate", "--root", root)
+	assertCode(t, r, 0)
+	want := "info: 7 ADRs have no status in their frontmatter and are included by default (first: docs/decisions/0001.md, docs/decisions/0002.md, docs/decisions/0003.md); set missingStatus: exclude to exclude them, or use --diagnostics-format json to list every file [no-status]\n"
+	if !strings.HasPrefix(r.stderr, want) || strings.Count(r.stderr, "[no-status]") != 1 {
+		t.Errorf("text:\n%s", r.stderr)
+	}
+	r = run(t, nil, "--diagnostics-format", "json", "validate", "--root", root)
+	assertCode(t, r, 0)
+	if strings.Count(r.stderr, `"code":"no-status"`) != 7 {
+		t.Errorf("json:\n%s", r.stderr)
+	}
+	r = run(t, nil, "--diagnostics-format", "github", "validate", "--root", root)
+	if strings.Count(r.stderr, "::notice") != 1 {
+		t.Errorf("github:\n%s", r.stderr)
 	}
 }

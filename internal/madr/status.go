@@ -102,16 +102,23 @@ type Policy struct {
 	AcceptedStatuses []string
 	// IncludeNonAccepted includes every ADR regardless of its status.
 	IncludeNonAccepted bool
+	// ExcludeMissing excludes ADRs without a status, which are included by
+	// default. IncludeNonAccepted takes precedence.
+	ExcludeMissing bool
 }
 
 // DefaultAcceptedStatuses is the default value of Policy.AcceptedStatuses.
 var DefaultAcceptedStatuses = []string{"accepted"}
 
 // Includes reports whether an ADR with status s is included. ADRs without a
-// status are always included (an informational diagnostic is reported).
+// status are included (an informational diagnostic is reported) unless
+// ExcludeMissing is set.
 func (p Policy) Includes(s Status) bool {
-	if p.IncludeNonAccepted || s.Class == StatusMissing {
+	if p.IncludeNonAccepted {
 		return true
+	}
+	if s.Class == StatusMissing {
+		return !p.ExcludeMissing
 	}
 	return p.accepts(s)
 }

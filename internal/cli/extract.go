@@ -88,9 +88,12 @@ func runExtract(cmd *cobra.Command, o *options, arg string) error {
 		adr = &result.included[0]
 	} else if len(result.all) == 1 {
 		excluded := result.all[0]
+		msg := fmt.Sprintf("ADR with status %q is excluded; use --include-non-accepted or --accepted-status to include it", excluded.Status.Label())
+		if excluded.Status.Class == madr.StatusMissing {
+			msg = "ADR without status is excluded; use --missing-status include or --include-non-accepted to include it"
+		}
 		result.diags = append(result.diags, madr.Diagnostic{
-			Code: "status-excluded", Severity: madr.Info, Source: excluded.Source,
-			Message: fmt.Sprintf("ADR with status %q is excluded; use --include-non-accepted or --accepted-status to include it", excluded.Status.Label()),
+			Code: "status-excluded", Severity: madr.Info, Source: excluded.Source, Message: msg,
 		})
 	}
 	reportDiagnostics(cmd, result.diags)

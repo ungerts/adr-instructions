@@ -48,6 +48,9 @@ func reportDiagnostics(cmd *cobra.Command, diags []madr.Diagnostic) {
 }
 
 func writeDiagnostics(w io.Writer, format string, diags []madr.Diagnostic) {
+	if format != diagJSON {
+		diags = summarizeNoStatus(diags)
+	}
 	for _, d := range diags {
 		switch format {
 		case diagJSON:
@@ -61,6 +64,42 @@ func writeDiagnostics(w io.Writer, format string, diags []madr.Diagnostic) {
 			fmt.Fprintln(w, d.String())
 		}
 	}
+}
+
+// noStatusSummaryThreshold is the number of no-status diagnostics above which
+// the text and github formats report a single summary instead.
+const noStatusSummaryThreshold = 5
+
+// summarizeNoStatus replaces more than noStatusSummaryThreshold no-status
+// diagnostics by one summary at the position of the first. A repository
+// that does not use statuses at all would otherwise report one line per ADR
+// and hide the findings that matter. The json format keeps every entry.
+func summarizeNoStatus(diags []madr.Diagnostic) []madr.Diagnostic {
+	var sources []string
+	for _, d := range diags {
+		if d.Code == "no-status" {
+			sources = append(sources, d.Source)
+		}
+	}
+	if len(sources) <= noStatusSummaryThreshold {
+		return diags
+	}
+	summary := madr.Diagnostic{Code: "no-status", Severity: madr.Info, Message: fmt.Sprintf(
+		"%d ADRs have no status in their frontmatter and are included by default (first: %s); "+
+			"set missingStatus: exclude to exclude them, or use --diagnostics-format json to list every file",
+		len(sources), strings.Join(sources[:3], ", "))}
+	out := make([]madr.Diagnostic, 0, len(diags)-len(sources)+1)
+	summarized := false
+	for _, d := range diags {
+		switch {
+		case d.Code != "no-status":
+			out = append(out, d)
+		case !summarized:
+			out = append(out, summary)
+			summarized = true
+		}
+	}
+	return out
 }
 
 // githubAnnotation formats d as a GitHub Actions workflow command.

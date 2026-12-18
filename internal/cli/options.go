@@ -27,6 +27,7 @@ type options struct {
 	include, exclude   []string
 	acceptedStatuses   []string
 	includeNonAccepted bool
+	missingStatus      string
 	failOnWarnings     bool
 	allowEmpty         bool
 	initialize         bool
@@ -52,7 +53,7 @@ func (o *options) addSourceFlags(cmd *cobra.Command, allowStdin bool) {
 	}
 	f.StringVar(&o.source, "source", "", usage)
 	f.StringArrayVar(&o.include, "include", nil, "include glob relative to the source directory (repeatable; replaces configured includes)")
-	f.StringArrayVar(&o.exclude, "exclude", nil, "exclude glob relative to the source directory (repeatable; replaces configured excludes)")
+	f.StringArrayVar(&o.exclude, "exclude", nil, "exclude glob relative to the source directory (repeatable; replaces configured and default excludes; default: index, README and template files)")
 	f.BoolVar(&o.allowEmpty, "allow-empty", false, "succeed when no ADR files are found")
 }
 
@@ -64,6 +65,7 @@ func (o *options) addStatusFlags(cmd *cobra.Command) {
 	f := cmd.Flags()
 	f.StringArrayVar(&o.acceptedStatuses, "accepted-status", nil, "status treated as accepted (repeatable; replaces configured statuses; default accepted)")
 	f.BoolVar(&o.includeNonAccepted, "include-non-accepted", false, "include ADRs of every status and show their status")
+	f.StringVar(&o.missingStatus, "missing-status", "", "include (default) or exclude ADRs without a status")
 }
 
 func (o *options) addFailOnWarningsFlag(cmd *cobra.Command) {
@@ -146,6 +148,13 @@ func (o *options) settings(cmd *cobra.Command) (root string, s config.Settings, 
 		}
 		s.Exclude = o.exclude
 	}
+	if changed("missing-status") {
+		exclude, err := config.ParseMissingStatus(o.missingStatus)
+		if err != nil {
+			return "", s, usageError("--missing-status: %v", err)
+		}
+		s.ExcludeMissingStatus = exclude
+	}
 	if changed("compat") {
 		style, err := instructions.ParseStyle(o.compat)
 		if err != nil {
@@ -208,7 +217,7 @@ func (o *options) stdinSourceName(cmd *cobra.Command, readsStdin bool) (string, 
 }
 
 func policy(s config.Settings) madr.Policy {
-	return madr.Policy{AcceptedStatuses: s.AcceptedStatuses, IncludeNonAccepted: s.IncludeNonAccepted}
+	return madr.Policy{AcceptedStatuses: s.AcceptedStatuses, IncludeNonAccepted: s.IncludeNonAccepted, ExcludeMissing: s.ExcludeMissingStatus}
 }
 
 func renderOptions(s config.Settings) instructions.RenderOptions {

@@ -348,7 +348,7 @@ are unrecognised. `supersede` is accepted as a synonym.
 | Status | Default behaviour |
 |---|---|
 | `accepted` | included |
-| missing or empty | included, `no-status` info |
+| missing or empty | included, `no-status` info (excluded with `missingStatus: exclude`) |
 | `proposed`, `rejected`, `deprecated`, `superseded` | excluded |
 | anything else | excluded, `unknown-status` warning |
 
@@ -357,6 +357,9 @@ are unrecognised. `supersede` is accepted as a synonym.
   value (for example `approved`) and with the status class (for example
   `superseded`). An included unrecognised status is reported as `custom-status`
   info.
+- `--missing-status exclude` / `missingStatus: exclude` excludes ADRs
+  without a status. Use it in repositories that set a status on every
+  decision that is in force. `--include-non-accepted` takes precedence.
 - `--include-non-accepted` / `includeNonAccepted` includes every ADR. A
   `Status:` line is then shown for every decision, and a note says that
   non-accepted decisions are not in force.
@@ -398,10 +401,11 @@ text.
 | `misplaced-subsection` | warning | included ADR has a `Consequences`, consequence-part or `Confirmation` heading that is not a `###` inside Decision Outcome |
 | `unknown-subsection` | warning | included ADR has a `###` subsection of Decision Outcome that is neither Consequences, a consequence part nor Confirmation, and `sections.decisionOutcomeSubsections` is `ignore`; its content is not projected |
 | `unknown-status` | warning | unrecognised status, excluded |
+| `placeholder-title` | warning | included ADR whose H1 title is a template placeholder such as `{short title}`, usually a MADR template that is not excluded |
 | `duplicate-identifier` | warning | several files share the leading digits of their file name |
 | `duplicate-title` | warning | several ADRs share a title (case-insensitive) |
 | `line-threshold-exceeded` | warning | generated content exceeds a target's line threshold (`generate`, `check`) |
-| `no-status` | info | included ADR without status |
+| `no-status` | info | included ADR without status. With more than five, the `text` and `github` formats report one summary instead; `json` keeps one entry per file |
 | `missing-chosen-option` | info | Decision Outcome of an included ADR does not start with a chosen-option prefix |
 | `custom-status` | info | unrecognised status included through `acceptedStatuses` or `--include-non-accepted` |
 | `status-excluded` | info | `extract` only: the ADR is excluded by its status |
@@ -977,9 +981,11 @@ acceptedStatuses:
 include:
   - "**/*.md"
 
+# Default: index, README and template files (see below); [] excludes nothing
 exclude:
   - "**/template.md"
 
+missingStatus: include
 includeNonAccepted: false
 failOnWarnings: false
 allowEmpty: false
@@ -1018,7 +1024,8 @@ targetViews: {}
 | `targets` | `--target` (repeatable) | `[github-copilot]` |
 | `acceptedStatuses` | `--accepted-status` (repeatable) | `[accepted]` |
 | `include` | `--include` (repeatable) | `["**/*.md"]` |
-| `exclude` | `--exclude` (repeatable) | `[]` |
+| `exclude` | `--exclude` (repeatable) | `["**/index.md", "**/README.md", "**/readme.md", "**/template.md", "**/*-template.md"]` |
+| `missingStatus` | `--missing-status` (`include` or `exclude`) | `include` |
 | `includeNonAccepted` | `--include-non-accepted` | `false` |
 | `failOnWarnings` | `--fail-on-warnings` | `false` |
 | `allowEmpty` | `--allow-empty` | `false` |
@@ -1071,6 +1078,13 @@ directory and use `/`. `*`, `?` and `[...]` match within one path segment. A
 `**` segment matches zero or more segments. Matching is case-sensitive. A
 pattern without `/` matches only files directly in the source directory, so use
 `**/*.md` for any depth.
+
+The default `exclude` list skips files that often live next to ADRs but are
+not ADRs: index and README pages (for example of a Jekyll or MkDocs site) and
+MADR templates (`template.md`, `adr-template.md`). File names that merely
+contain the word, such as `0039-use-a-template-engine.md`, are not excluded.
+A configured `exclude` list or `--exclude` replaces the default list; use
+`exclude: []` to exclude nothing.
 
 ## Exit codes
 
@@ -1188,6 +1202,7 @@ first two and the status-line and empty-collection differences):
 | Ambiguity | duplicate Decision Outcome or subsections: first wins | rejected as errors |
 | Line ending of managed file | file text normalised and re-joined | bytes outside the managed section preserved exactly |
 | Empty collection | header only | header plus "No architecture decisions are currently included." |
+| Default excludes | none | index, README and template files (see [Configuration](#configuration)) |
 | No ADRs | `failOnNoAdrs=false` skips generation | error, or instructions saying that no decisions are included with `--allow-empty` |
 | Extra | — | JSON output, stdin/stdout modes, `extract`, `validate`, marker-injection and symlink checks, more targets, metadata, configurable section names, MADR 2.x consequence parts and optional unknown Decision Outcome subsections, `misplaced-subsection`, `unknown-subsection` and `missing-chosen-option` diagnostics |
 

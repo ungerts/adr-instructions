@@ -29,6 +29,11 @@ const DefaultFileName = ".adr-instructions.yaml"
 // DefaultSource is the default ADR source directory, relative to the root.
 const DefaultSource = "docs/decisions"
 
+// DefaultExclude lists the files that are not ADRs although they often live
+// in the ADR directory: index and README pages and MADR templates. A
+// configured or command-line exclude list replaces it.
+var DefaultExclude = []string{"**/index.md", "**/README.md", "**/readme.md", "**/template.md", "**/*-template.md"}
+
 // File mirrors the configuration file. Pointer and nil-slice fields
 // distinguish absent keys from explicit values.
 type File struct {
@@ -37,6 +42,7 @@ type File struct {
 	AcceptedStatuses         []string              `yaml:"acceptedStatuses"`
 	Include                  []string              `yaml:"include"`
 	Exclude                  []string              `yaml:"exclude"`
+	MissingStatus            *string               `yaml:"missingStatus"`
 	IncludeNonAccepted       *bool                 `yaml:"includeNonAccepted"`
 	FailOnWarnings           *bool                 `yaml:"failOnWarnings"`
 	AllowEmpty               *bool                 `yaml:"allowEmpty"`
@@ -123,11 +129,14 @@ func (s *Sections) additional() []struct {
 type Settings struct {
 	// Source is the ADR source directory relative to the root (or absolute
 	// inside it), or "-" for standard input (CLI only).
-	Source                   string
-	Targets                  []string
-	AcceptedStatuses         []string
-	Include                  []string
-	Exclude                  []string
+	Source           string
+	Targets          []string
+	AcceptedStatuses []string
+	Include          []string
+	Exclude          []string
+	// ExcludeMissingStatus excludes ADRs without a status (missingStatus:
+	// exclude) instead of including them.
+	ExcludeMissingStatus     bool
 	IncludeNonAccepted       bool
 	FailOnWarnings           bool
 	AllowEmpty               bool
@@ -155,6 +164,7 @@ func Defaults() Settings {
 		Targets:          []string{instructions.DefaultTargetID},
 		AcceptedStatuses: append([]string(nil), madr.DefaultAcceptedStatuses...),
 		Include:          []string{"**/*.md"},
+		Exclude:          append([]string(nil), DefaultExclude...),
 		WriteMode:        instructions.ManagedSection,
 	}
 }
@@ -226,6 +236,11 @@ func (f File) validate() error {
 	if f.AcceptedStatuses != nil {
 		if err := ValidateStatuses(f.AcceptedStatuses); err != nil {
 			return fmt.Errorf("acceptedStatuses: %w", err)
+		}
+	}
+	if f.MissingStatus != nil {
+		if _, err := ParseMissingStatus(*f.MissingStatus); err != nil {
+			return fmt.Errorf("missingStatus: %w", err)
 		}
 	}
 	if f.Include != nil && len(f.Include) == 0 {
@@ -399,6 +414,9 @@ func (f File) Resolve() Settings {
 	if f.Exclude != nil {
 		s.Exclude = f.Exclude
 	}
+	if f.MissingStatus != nil {
+		s.ExcludeMissingStatus, _ = ParseMissingStatus(*f.MissingStatus) // validated by Parse
+	}
 	setBool(&s.IncludeNonAccepted, f.IncludeNonAccepted)
 	setBool(&s.FailOnWarnings, f.FailOnWarnings)
 	setBool(&s.AllowEmpty, f.AllowEmpty)
@@ -435,6 +453,18 @@ func ValidateSource(s string) error {
 		return fmt.Errorf("source: must not be empty")
 	}
 	return nil
+}
+
+// ParseMissingStatus parses the handling of ADRs without a status:
+// "include" (false) or "exclude" (true).
+func ParseMissingStatus(s string) (exclude bool, err error) {
+	switch s {
+	case "include":
+		return false, nil
+	case "exclude":
+		return true, nil
+	}
+	return false, fmt.Errorf("must be include or exclude, not %q", s)
 }
 
 // ValidateStatuses checks accepted-status values.

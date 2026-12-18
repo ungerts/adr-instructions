@@ -124,6 +124,11 @@ func ParseDocument(source string, content []byte, opts Options) (Document, []Dia
 		return fail("empty-h1", docLine(title.first), "H1 title is empty")
 	}
 	adr.Title = title.raw
+	if t := strings.TrimSpace(title.plain); strings.HasPrefix(t, "{") && strings.HasSuffix(t, "}") {
+		doc.structural = append(doc.structural, Diagnostic{Code: "placeholder-title", Severity: Warning, Source: source,
+			Line:    docLine(title.first),
+			Message: fmt.Sprintf("H1 title %q is a template placeholder; is this file a MADR template rather than an ADR? (exclude it or write a title)", title.raw)})
+	}
 
 	var outcomes []int
 	for i, h := range headings {

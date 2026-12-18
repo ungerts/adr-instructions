@@ -598,3 +598,15 @@ func TestParseMisplacedSubsectionEffect(t *testing.T) {
 		}
 	}
 }
+
+func TestParsePlaceholderTitle(t *testing.T) {
+	for doc, want := range map[string][]string{
+		"# {short title of solved problem and solution}\n\n## Decision Outcome\n\nChosen option: x\n": {"1 warning"},
+		"# *{title}*\n\n## Decision Outcome\n\nChosen option: x\n":                                    {"1 warning"},
+		"# Use {braces} in templates\n\n## Decision Outcome\n\nChosen option: x\n":                    nil,
+	} {
+		if got := findingCodes(mustParse(t, doc), "placeholder-title"); !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: got %q, want %q", doc, got, want)
+		}
+	}
+}
