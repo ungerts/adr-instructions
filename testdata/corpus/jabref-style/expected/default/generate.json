@@ -1,0 +1,34 @@
+{
+  "decisions": [
+    {
+      "title": "Store settings in one file per profile",
+      "status": "",
+      "source": "docs/decisions/0001-split-consequences.md",
+      "date": "",
+      "decisionMakers": [],
+      "decision": "Chosen option: \"One file per profile\", because it comes out best (see below).",
+      "consequences": "##### Positive Consequences\n\n* Profiles can be copied as files\n\n##### Negative Consequences\n\n* Shared settings are duplicated",
+      "confirmation": ""
+    },
+    {
+      "title": "Synchronise the cache in the background",
+      "status": "",
+      "source": "docs/decisions/0002-long-decision.md",
+      "date": "",
+      "decisionMakers": [],
+      "decision": "Chosen option: \"Background synchronisation\", because the interface stays responsive.",
+      "consequences": "* Good, because the interface never blocks\n* Bad, because results can be stale for a short time",
+      "confirmation": "`CacheWorkerTest` covers replacement and cancellation. See the [requirements](../requirements/cache.md).\n\n<!-- markdownlint-disable-file MD024 -->"
+    },
+    {
+      "title": "Detect the legacy mode automatically",
+      "status": "accepted; supersedes ADR-0003 in part",
+      "source": "docs/decisions/0004-replace-legacy-mode.md",
+      "date": "",
+      "decisionMakers": [],
+      "decision": "Chosen option: \"Automatic detection\", because no setting is needed.",
+      "consequences": "* Consequences of both modes and their mixed use are documented\n* Positive and negative consequences stay together in this subsection",
+      "confirmation": ""
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+info: docs/decisions/0001-split-consequences.md: ADR has no status in its frontmatter and is included by default [no-status]
+info: docs/decisions/0002-long-decision.md: ADR has no status in its frontmatter and is included by default [no-status]
+warning: docs/decisions/0002-long-decision.md:19: selected content contains a level-4 heading, which appears at the same level as the generated '#### Decision' headings [heading-level-conflict]
+warning: docs/decisions/0002-long-decision.md:34: selected content links to the relative path "../requirements/cache.md", which is copied unchanged and may not resolve from generated instruction files [relative-link]
+warning: docs/decisions/0002-long-decision.md:36: selected content contains the tool directive "markdownlint-disable-file", which is copied unchanged and then applies to the rest of the generated instruction file; move it out of the section, for example to the top of the ADR [tool-directive-in-content]
+info: docs/decisions/0003-partially-superseded.md: ADR has the qualified status "partially superseded by ADR-0004", which is treated as superseded and excluded; add the full status value to the accepted statuses to include it [qualified-status]
+Validated 5 ADR file(s): 0 error(s), 3 warning(s).

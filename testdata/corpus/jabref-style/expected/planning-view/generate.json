@@ -1,0 +1,79 @@
+{
+  "decisions": [
+    {
+      "title": "Store settings in one file per profile",
+      "status": "",
+      "source": "docs/decisions/0001-split-consequences.md",
+      "date": "",
+      "decisionMakers": [],
+      "view": "planning",
+      "selectedSections": [
+        "decision",
+        "consequences",
+        "constraints",
+        "context",
+        "consideredOptions",
+        "prosAndCons"
+      ],
+      "decision": "Chosen option: \"One file per profile\", because it comes out best (see below).",
+      "consequences": "##### Positive Consequences\n\n* Profiles can be copied as files\n\n##### Negative Consequences\n\n* Shared settings are duplicated",
+      "confirmation": "",
+      "sections": {
+        "constraints": "",
+        "context": "Settings of several profiles are mixed in one file.",
+        "consideredOptions": "* One file per profile\n* One shared file",
+        "prosAndCons": "### One file per profile\n\n* Good, because profiles are independent\n\n### One shared file\n\n* Bad, because profiles interfere"
+      }
+    },
+    {
+      "title": "Synchronise the cache in the background",
+      "status": "",
+      "source": "docs/decisions/0002-long-decision.md",
+      "date": "",
+      "decisionMakers": [],
+      "view": "planning",
+      "selectedSections": [
+        "decision",
+        "consequences",
+        "constraints",
+        "context",
+        "consideredOptions",
+        "prosAndCons"
+      ],
+      "decision": "Chosen option: \"Background synchronisation\", because the interface stays responsive.",
+      "consequences": "* Good, because the interface never blocks\n* Bad, because results can be stale for a short time",
+      "confirmation": "",
+      "sections": {
+        "constraints": "",
+        "context": "The cache blocks the user interface while it is rebuilt.",
+        "consideredOptions": "",
+        "prosAndCons": ""
+      }
+    },
+    {
+      "title": "Detect the legacy mode automatically",
+      "status": "accepted; supersedes ADR-0003 in part",
+      "source": "docs/decisions/0004-replace-legacy-mode.md",
+      "date": "",
+      "decisionMakers": [],
+      "view": "planning",
+      "selectedSections": [
+        "decision",
+        "consequences",
+        "constraints",
+        "context",
+        "consideredOptions",
+        "prosAndCons"
+      ],
+      "decision": "Chosen option: \"Automatic detection\", because no setting is needed.",
+      "consequences": "* Consequences of both modes and their mixed use are documented\n* Positive and negative consequences stay together in this subsection",
+      "confirmation": "",
+      "sections": {
+        "constraints": "",
+        "context": "The preference from ADR-0003 is easy to forget.",
+        "consideredOptions": "",
+        "prosAndCons": ""
+      }
+    }
+  ]
+}

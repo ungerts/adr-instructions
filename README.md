@@ -1246,6 +1246,9 @@ by both tools as far as the plugin preserves them.
   MADR's `### <option>` headings under Pros and Cons therefore appear at the
   level of the ADR titles in views that select `prosAndCons` (reported as
   `heading-level-conflict` info).
+- With `sections.decisionOutcomeSubsections: include`, a `####` heading
+  inside an included subsection ends up above the generated `#####`
+  subsection heading in the hierarchy (reported as `heading-level-conflict`).
 - Views cannot detect constraints written in arbitrary prose; only the
   sections listed in [Views](#views) are recognised.
 - `misplaced-subsection` messages describe the legacy projection.
@@ -1257,6 +1260,11 @@ by both tools as far as the plugin preserves them.
 
 ## Development
 
+To find robustness problems, run `scripts/corpus.sh` against local clones of
+repositories with many ADRs and compare the statistics between versions.
+`testdata/corpus` holds small, self-written collections that reproduce what
+such runs revealed and guards them with golden tests.
+
 ```sh
 go build ./...
 go build -o adr-instructions ./cmd/adr-instructions
@@ -1264,10 +1272,12 @@ go test ./...
 go test -race ./...                 # needs cgo (a C compiler) on Windows
 go test -cover ./...
 go test ./internal/instructions -update   # regenerate golden files
+go test ./internal/cli -run Corpus -update # regenerate corpus golden files
 go test ./internal/madr -fuzz FuzzParse -fuzztime 30s
 go test ./internal/instructions -fuzz FuzzApply -fuzztime 30s
 go test ./internal/instructions -fuzz FuzzViewProjection -fuzztime 30s
 bash scripts/e2e.sh ./adr-instructions    # end-to-end shell pipelines (needs jq)
+bash scripts/corpus.sh ./adr-instructions /path/to/clone[@docs/decisions]  # diagnostics statistics of real repositories
 goreleaser check                          # validate .goreleaser.yaml
 ```
 
@@ -1281,6 +1291,7 @@ internal/repository    discovery, globbing, safe reads, atomic writes, path chec
 internal/config        configuration file, defaults, validation
 internal/cli           Cobra commands, flag resolution, streams, exit codes
 testdata               fixtures, including adapted reference fixtures
+testdata/corpus        self-written ADR collections modelled on real repositories, with golden output
 docs/examples/views    example ADR and configuration with views
 ```
 

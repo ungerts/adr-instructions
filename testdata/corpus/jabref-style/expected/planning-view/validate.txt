@@ -1,0 +1,7 @@
+info: docs/decisions/0001-split-consequences.md: ADR has no status in its frontmatter and is included by default [no-status]
+info: docs/decisions/0001-split-consequences.md:30: selected content contains a level-3 heading, which appears at the same level as the generated ADR title headings; MADR uses one '###' heading per option in this section (2 such headings in prosAndCons; the first is at this line) [heading-level-conflict]
+info: docs/decisions/0002-long-decision.md: ADR has no status in its frontmatter and is included by default [no-status]
+warning: docs/decisions/0002-long-decision.md:15: '### Scheduling' is not a recognised subsection of '## Decision Outcome'; its content is not included in the instructions (set sections.decisionOutcomeSubsections to include to add it to the decision) [unknown-subsection]
+warning: docs/decisions/0002-long-decision.md:23: '### Error handling' is not a recognised subsection of '## Decision Outcome'; its content is not included in the instructions (set sections.decisionOutcomeSubsections to include to add it to the decision) [unknown-subsection]
+info: docs/decisions/0003-partially-superseded.md: ADR has the qualified status "partially superseded by ADR-0004", which is treated as superseded and excluded; add the full status value to the accepted statuses to include it [qualified-status]
+Validated 5 ADR file(s): 0 error(s), 2 warning(s).
