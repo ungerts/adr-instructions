@@ -1385,6 +1385,30 @@ Claude-specific features. For another agent that supports the format, copy the
 directory to the location that agent documents. Only the format is portable;
 no other agent has been tested.
 
+### Configuring views for the skill
+
+The skill works without configuration, but then only the built-in `legacy` view
+exists. It omits constraints, patterns and the rationale, so the agent has to
+read those sections in the original ADRs. Define at least one view for code
+changes and one for everything else in the `.adr-instructions.yaml` of the
+project:
+
+```yaml
+views:
+  implementation:
+    description: Instructions for code changes
+    includeSections: [patterns, antiPatterns, agentGuidance, implementationReferences]
+  full:
+    description: All supported ADR information
+    includeSections: [confirmation, context, decisionDrivers, consideredOptions, prosAndCons, moreInformation, patterns, antiPatterns, agentGuidance, implementationReferences]
+```
+
+The names are examples. The agent chooses by `description` and `sections`, so
+describe the purpose of each view. Every configured view also contains the
+decision, consequences and constraints. More views are in
+[`docs/examples/views/.adr-instructions.yaml`](docs/examples/views/.adr-instructions.yaml);
+see [Views](#views) for all options.
+
 ### Retrieving task-specific context
 
 1. **Sources**: the agent finds ADR locations in `AGENTS.md`, `CLAUDE.md`,
