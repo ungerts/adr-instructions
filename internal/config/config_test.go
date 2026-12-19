@@ -284,6 +284,24 @@ func TestParseRejectsInvalidViews(t *testing.T) {
 	}
 }
 
+func TestParseViewDescriptions(t *testing.T) {
+	for data, want := range map[string]string{
+		"views: {v: {includeSections: []}}\n":                                           "",
+		"views: {v: {description: \"\", includeSections: []}}\n":                        "",
+		"views:\n  v:\n    description: >\n      a\n      b\n    includeSections: []\n": "a b\n",
+		"views:\n  v:\n    description: |\n      a\n      b\n    includeSections: []\n": "a\nb\n",
+	} {
+		f, err := Parse([]byte(data))
+		if err != nil {
+			t.Errorf("%q: %v", data, err)
+			continue
+		}
+		if got := f.Resolve().Views["v"].Description; got != want {
+			t.Errorf("%q: description = %q, want %q", data, got, want)
+		}
+	}
+}
+
 func TestViewsAreOptional(t *testing.T) {
 	f, err := Parse([]byte("targets: [agents-md]\n"))
 	if err != nil {

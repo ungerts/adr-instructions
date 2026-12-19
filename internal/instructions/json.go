@@ -60,6 +60,29 @@ func CollectionJSONBytes(adrs []madr.ADR) ([]byte, error) {
 	return encode(c)
 }
 
+// ViewJSON describes one available view: its description ("" when it has
+// none) and its effective section selection in projection order.
+type ViewJSON struct {
+	ID          string           `json:"id"`
+	Description string           `json:"description"`
+	Sections    []madr.SectionID `json:"sections"`
+}
+
+// ViewListJSON is the JSON representation of the available views.
+type ViewListJSON struct {
+	DefaultView string     `json:"defaultView"`
+	Views       []ViewJSON `json:"views"`
+}
+
+// ViewListJSONBytes encodes the available views in the given order.
+func ViewListJSONBytes(defaultView View, views []View) ([]byte, error) {
+	l := ViewListJSON{DefaultView: defaultView.Name(), Views: make([]ViewJSON, 0, len(views))}
+	for _, v := range views {
+		l.Views = append(l.Views, ViewJSON{ID: v.Name(), Description: v.Description, Sections: v.Selection()})
+	}
+	return encode(l)
+}
+
 func encode(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

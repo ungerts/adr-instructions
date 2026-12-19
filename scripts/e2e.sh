@@ -121,6 +121,15 @@ grep -q 'Considered Options' impl.md && fail "unselected section in implementati
 "$bin" extract "$adr" --view architecture 2>/dev/null | grep -q '^#### Considered Options (background, not approved)$' || fail "architecture view"
 pass "progressive disclosure with extract --view"
 
+"$bin" views list --format json > views.json
+view="$(jq -r '[.views[] | select(.sections | index("patterns") and index("agentGuidance"))][0].id' views.json | tr -d '\r')"
+jq -e '.defaultView == "legacy" and .views[0].id == "legacy"' views.json >/dev/null || fail "views list JSON"
+"$bin" generate --output - --view "$view" 2>/dev/null | grep -q "^View: \`$view\`$" || fail "generate with discovered view"
+"$bin" extract "$adr" --view "$view" >/dev/null || fail "extract with discovered view"
+mkdir no-adrs && cp .adr-instructions.yaml no-adrs/
+"$bin" views list --root no-adrs --format json | cmp -s - views.json || fail "views list depends on ADRs"
+pass "view discovery"
+
 "$bin" extract "$adr" --view review --format json \
   | jq -e '.view == "review" and .selectedSections[0:3] == ["decision","consequences","constraints"] and (.sections | has("antiPatterns")) and (.sections | has("patterns") | not)' >/dev/null \
   || fail "JSON view projection"

@@ -54,7 +54,8 @@ paraphrased or inferred, and no network access or language model is used.
 Views select which ADR sections are delivered, for example more rationale for
 a planning agent or patterns and anti-patterns for an implementation agent.
 They are defined in the configuration file and chosen with --view or per
-target; the built-in "legacy" view is the default projection above.
+target; the built-in "legacy" view is the default projection above. "views list"
+shows the available views.
 
 Use "-" as a file argument to read a single ADR from standard input.`,
 		Example: `  adr-instructions extract docs/decisions/0001-use-postgresql.md
@@ -62,6 +63,7 @@ Use "-" as a file argument to read a single ADR from standard input.`,
   adr-instructions generate --target agents-md --target claude-code
   adr-instructions generate --output -
   adr-instructions generate --output - --view implementation
+  adr-instructions views list --format json
   adr-instructions check
   adr-instructions validate --fail-on-warnings`,
 		Version:       Version(),
@@ -77,7 +79,7 @@ Use "-" as a file argument to read a single ADR from standard input.`,
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		return usageError("%v", err)
 	})
-	root.AddCommand(newExtractCommand(), newGenerateCommand(), newCheckCommand(), newValidateCommand())
+	root.AddCommand(newExtractCommand(), newGenerateCommand(), newCheckCommand(), newValidateCommand(), newViewsCommand())
 	return root
 }
 

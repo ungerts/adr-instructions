@@ -169,6 +169,7 @@ adr-instructions check --target agents-md --target claude-code
 | `generate` | ADR directory or stdin (`--source -`) | dry-run report only | instruction files (not with `--dry-run` or `--output -`) |
 | `generate --output -` | ADR directory or stdin | canonical instructions (Markdown, JSON or YAML) | never |
 | `check` | ADR directory and instruction files | JSON report with `--format json`, otherwise nothing (report on stderr) | never |
+| `views list` | configuration only | available views (text, JSON or YAML) | never |
 
 How they differ:
 
@@ -192,6 +193,9 @@ How they differ:
   a machine-readable report to stdout.
 - **`validate`** reports diagnostics for source ADRs only. It never looks at
   instruction files.
+- **`views list`** shows which views can be passed to `--view` (see
+  [Discovering views](#discovering-views)). It reads no ADRs, so it works without
+  an ADR directory.
 
 Global flag: `--diagnostics-format text|json|github` selects the diagnostics
 format on stderr (see [Validation and diagnostics](#validation-and-diagnostics)).
@@ -274,6 +278,7 @@ adr-instructions generate --compat maven
 adr-instructions generate --dry-run
 
 # Role-specific views (see Views)
+adr-instructions views list
 adr-instructions extract docs/decisions/0001.md --view implementation
 adr-instructions generate --output - --view review --format json | jq '.decisions[]'
 adr-instructions validate --view architecture
@@ -938,8 +943,10 @@ A complete example is in
 - `legacy` is built in and reserved. It reproduces the original projection
   exactly and cannot be redefined.
 - View identifiers start with a lower-case letter and consist of lower-case
-  letters, digits and hyphens. `description` is optional and shown in shell
-  completion; it is not written into instructions.
+  letters, digits and hyphens. `description` is optional text, possibly
+  multi-line, that states the purpose of the view. It is shown by `views list` and
+  in shell completion. It is never written into instructions, so changing it
+  causes no drift.
 - `includeSections` is required and may be empty. Unknown or duplicated
   section identifiers are rejected.
 - `defaultView` and the values of `targetViews` must name `legacy` or a
@@ -1006,6 +1013,79 @@ adr-instructions check --target review-context
 Include and exclude patterns and status filtering work as before and are
 independent of the view. There is no automatic task classification or
 relevance ranking: the caller chooses the view.
+
+### Discovering views
+
+View names differ between repositories. `views list` tells an agent or a script
+which views exist, what they are for and what they select:
+
+```sh
+adr-instructions views list                 # for people
+adr-instructions views list --format json   # for agents and scripts
+adr-instructions views list --format yaml   # same data as JSON
+```
+
+```text
+legacy (default)
+  description: Decision Outcome, Consequences and Confirmation (built-in default)
+  sections: decision, consequences, confirmation
+implementation
+  description: Instructions for implementation agents
+  sections: decision, consequences, constraints, patterns, antiPatterns, agentGuidance, implementationReferences
+```
+
+```json
+{
+  "defaultView": "legacy",
+  "views": [
+    {
+      "id": "legacy",
+      "description": "Decision Outcome, Consequences and Confirmation (built-in default)",
+      "sections": ["decision", "consequences", "confirmation"]
+    },
+    {
+      "id": "implementation",
+      "description": "Instructions for implementation agents",
+      "sections": ["decision", "consequences", "constraints", "patterns", "antiPatterns", "agentGuidance", "implementationReferences"]
+    }
+  ]
+}
+```
+
+(The actual output puts each section on its own line.)
+
+- `defaultView` is the view used without `--view` and without a target binding.
+- `views` holds every available view once: `legacy` first, then the configured
+  views sorted by `id`.
+- `description` is the configured text as decoded by YAML, or `""` if there is
+  none. The text format folds it to one line and escapes control characters.
+- `sections` is the effective selection in projection order, including the
+  mandatory sections. It describes the view, not what the ADRs contain.
+- All fields are always present. Fields may be added later.
+- Target bindings are not listed. With `compatibility: maven`, named views are
+  listed, but the other commands reject them; `extract`, `generate` and `check`
+  accept them with `--compat default`.
+- Only the configuration is read. An invalid one is an error (exit code 1).
+
+The tool never chooses a view. An Agent Skill can leave the choice to the agent:
+
+```markdown
+Before changing code, load the architecture context:
+
+1. Run `adr-instructions views list --format json`.
+2. Choose the view whose `description` and `sections` fit the task best. If none
+   fits, use `defaultView`.
+3. Run `adr-instructions generate --output - --view <id>` for all decisions, or
+   `adr-instructions extract <adr-file> --view <id>` for a single one.
+```
+
+If the agent chooses `implementation`, which is only an example and not a
+built-in view, step 3 becomes:
+
+```sh
+adr-instructions generate --output - --view implementation
+adr-instructions extract docs/decisions/0001.md --view implementation
+```
 
 Examples for coding agents:
 

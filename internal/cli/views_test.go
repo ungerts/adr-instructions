@@ -6,6 +6,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/ungerts/adr-instructions/internal/instructions"
+	"github.com/ungerts/adr-instructions/internal/madr"
 )
 
 const viewsADR = `---
@@ -402,4 +405,211 @@ func TestViewTargetsKeepFilesystemGuarantees(t *testing.T) {
 			t.Errorf("%s: files modified: %s", name, r.stderr)
 		}
 	}
+}
+
+const legacyViewText = `legacy (default)
+  description: Decision Outcome, Consequences and Confirmation (built-in default)
+  sections: decision, consequences, confirmation
+`
+
+func TestViewsListWithoutConfiguration(t *testing.T) {
+	root := t.TempDir()
+	r := run(t, nil, "views", "list", "--root", root)
+	assertCode(t, r, 0)
+	if r.stdout != legacyViewText || r.stderr != "" {
+		t.Errorf("stdout:\n%s\nstderr:\n%s", r.stdout, r.stderr)
+	}
+	r = run(t, nil, "views", "list", "--root", root, "--format", "json")
+	assertCode(t, r, 0)
+	want := `{
+  "defaultView": "legacy",
+  "views": [
+    {
+      "id": "legacy",
+      "description": "Decision Outcome, Consequences and Confirmation (built-in default)",
+      "sections": [
+        "decision",
+        "consequences",
+        "confirmation"
+      ]
+    }
+  ]
+}
+`
+	if r.stdout != want || r.stderr != "" {
+		t.Errorf("stdout:\n%s\nstderr:\n%s", r.stdout, r.stderr)
+	}
+}
+
+// Views are listed once each, sorted after legacy, with the resolved
+// selection: mandatory sections first, then the configured order.
+func TestViewsList(t *testing.T) {
+	root := newViewsRepo(t, `
+defaultView: review
+views:
+  review:
+    description: >
+      Constraints and anti-patterns
+      for code review.
+    includeSections: [confirmation, constraints, antiPatterns]
+  empty:
+    description: ""
+    includeSections: []
+  implementation:
+    description: "one\n\ttwo \e[31mred\u009b"
+    includeSections: [patterns, antiPatterns]
+targetViews:
+  agents-md: implementation
+  claude-code: implementation
+`)
+	before := snapshot(t, root)
+
+	text := run(t, nil, "views", "list", "--root", root)
+	assertCode(t, text, 0)
+	want := strings.Replace(legacyViewText, " (default)\n", "\n", 1) + `empty
+  sections: decision, consequences, constraints
+implementation
+  description: one two \x1b[31mred\u009b
+  sections: decision, consequences, constraints, patterns, antiPatterns
+review (default)
+  description: Constraints and anti-patterns for code review.
+  sections: decision, consequences, constraints, confirmation, antiPatterns
+`
+	if text.stdout != want || text.stderr != "" {
+		t.Errorf("got:\n%s\nwant:\n%s\nstderr:\n%s", text.stdout, want, text.stderr)
+	}
+
+	jsonOut := run(t, nil, "views", "list", "--root", root, "--format", "json")
+	assertCode(t, jsonOut, 0)
+	var got instructions.ViewListJSON
+	if err := json.Unmarshal([]byte(jsonOut.stdout), &got); err != nil {
+		t.Fatal(err)
+	}
+	wantList := instructions.ViewListJSON{DefaultView: "review", Views: []instructions.ViewJSON{
+		{ID: "legacy", Description: instructions.LegacyView().Description, Sections: []madr.SectionID{"decision", "consequences", "confirmation"}},
+		{ID: "empty", Sections: []madr.SectionID{"decision", "consequences", "constraints"}},
+		{ID: "implementation", Description: "one\n\ttwo \x1b[31mred\u009b", Sections: []madr.SectionID{"decision", "consequences", "constraints", "patterns", "antiPatterns"}},
+		{ID: "review", Description: "Constraints and anti-patterns for code review.\n", Sections: []madr.SectionID{"decision", "consequences", "constraints", "confirmation", "antiPatterns"}},
+	}}
+	if !reflect.DeepEqual(got, wantList) {
+		t.Errorf("got  %+v\nwant %+v", got, wantList)
+	}
+	if n := strings.Count(jsonOut.stdout, `"description"`); n != 4 {
+		t.Errorf("description is present %d times, want 4", n)
+	}
+
+	yamlOut := run(t, nil, "views", "list", "--root", root, "--format", "yaml")
+	if !reflect.DeepEqual(decode(t, yamlOut, "yaml"), decode(t, jsonOut, "json")) {
+		t.Errorf("YAML and JSON differ:\n%s\n%s", yamlOut.stdout, jsonOut.stdout)
+	}
+
+	for format, first := range map[string]result{"text": text, "json": jsonOut, "yaml": yamlOut} {
+		for range 10 {
+			if again := run(t, nil, "views", "list", "--root", root, "--format", format); again != first {
+				t.Fatalf("%s output is not deterministic", format)
+			}
+		}
+	}
+	if !reflect.DeepEqual(before, snapshot(t, root)) {
+		t.Error("views list modified files")
+	}
+}
+
+func TestViewsListDoesNotReadADRs(t *testing.T) {
+	want := run(t, nil, "views", "list", "--root", newViewsRepo(t, viewsYAML))
+	assertCode(t, want, 0)
+
+	missing := t.TempDir()
+	writeFile(t, filepath.Join(missing, ".adr-instructions.yaml"), viewsYAML)
+	invalid := newViewsRepo(t, viewsYAML)
+	writeFile(t, filepath.Join(invalid, "docs", "decisions", "0002-broken.md"), "---\nstatus: [\n")
+	assertCode(t, run(t, nil, "validate", "--root", invalid), 1)
+	notDir := t.TempDir()
+	writeFile(t, filepath.Join(notDir, ".adr-instructions.yaml"), viewsYAML)
+	writeFile(t, filepath.Join(notDir, "docs", "decisions"), "a file")
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, ".adr-instructions.yaml"), "source: ../elsewhere\n"+viewsYAML)
+
+	for name, root := range map[string]string{"missing": missing, "invalid": invalid, "not a directory": notDir, "outside": outside} {
+		if r := run(t, nil, "views", "list", "--root", root); r != want {
+			t.Errorf("%s ADR source: got %+v", name, r)
+		}
+	}
+}
+
+func TestViewsListConfigurationPath(t *testing.T) {
+	root := newViewsRepo(t, viewsYAML)
+	writeFile(t, filepath.Join(root, "conf", "other.yaml"), "views: {other: {includeSections: []}}\n")
+	r := run(t, nil, "views", "list", "--root", root, "--config", "conf/other.yaml")
+	assertCode(t, r, 0)
+	if !strings.Contains(r.stdout, "\nother\n") || strings.Contains(r.stdout, "planning") {
+		t.Errorf("--config not honoured:\n%s", r.stdout)
+	}
+}
+
+func TestViewsListErrors(t *testing.T) {
+	root := newViewsRepo(t, viewsYAML)
+	invalid := newViewsRepo(t, "defaultView: nope\n")
+	badDescription := newViewsRepo(t, "views: {v: {description: [a], includeSections: []}}\n")
+	for name, tt := range map[string]struct {
+		args   []string
+		stderr string
+	}{
+		"format":             {[]string{"views", "list", "--root", root, "--format", "markdown"}, "--format must be text, json or yaml"},
+		"argument":           {[]string{"views", "list", "x"}, "unknown command"},
+		"unknown subcommand": {[]string{"views", "lst"}, "unknown command"},
+		"missing config":     {[]string{"views", "list", "--root", root, "--config", "nope.yaml"}, "reading configuration"},
+		"empty config":       {[]string{"views", "list", "--root", root, "--config", ""}, "--config must not be empty"},
+		"missing root":       {[]string{"views", "list", "--root", filepath.Join(root, "nope")}, "repository root"},
+		"invalid view":       {[]string{"views", "list", "--root", invalid}, "unknown view"},
+		"description type":   {[]string{"views", "list", "--root", badDescription}, "cannot unmarshal"},
+	} {
+		r := run(t, nil, tt.args...)
+		if r.code != 1 || r.stdout != "" || !strings.Contains(r.stderr, tt.stderr) {
+			t.Errorf("%s: got %+v", name, r)
+		}
+	}
+	r := run(t, nil, "views")
+	assertCode(t, r, 0)
+	if !strings.Contains(r.stdout, "list") {
+		t.Errorf("views prints no help:\n%s", r.stdout)
+	}
+}
+
+// With Maven compatibility, named views stay listed although the other
+// commands reject them; --compat default makes them usable.
+func TestViewsListWithMavenCompatibility(t *testing.T) {
+	want := run(t, nil, "views", "list", "--root", newViewsRepo(t, viewsYAML))
+	if r := run(t, nil, "views", "list", "--root", newViewsRepo(t, "compatibility: maven\n"+viewsYAML)); r != want {
+		t.Errorf("got %+v", r)
+	}
+	root := newViewsRepo(t, "compatibility: maven\n"+viewsYAML)
+	assertCode(t, run(t, nil, "generate", "--root", root, "--output", "-", "--view", "review"), 1)
+	assertCode(t, run(t, nil, "generate", "--root", root, "--output", "-", "--view", "review", "--compat", "default"), 0)
+}
+
+func TestViewDescriptionDoesNotAffectInstructions(t *testing.T) {
+	root := newViewsRepo(t, viewsYAML)
+	assertCode(t, run(t, nil, "generate", "--root", root), 0)
+	stdout := func() string {
+		var out string
+		for _, format := range []string{"markdown", "json", "yaml"} {
+			r := run(t, nil, "generate", "--root", root, "--output", "-", "--view", "planning", "--format", format)
+			assertCode(t, r, 0)
+			out += r.stdout
+		}
+		return out
+	}
+	before := stdout()
+
+	changed := strings.Replace(viewsYAML, "Planning context", "Something else", 1)
+	changed = strings.Replace(changed, "  implementation:\n", "  implementation:\n    description: New description\n", 1)
+	writeFile(t, filepath.Join(root, ".adr-instructions.yaml"), changed)
+	if r := run(t, nil, "views", "list", "--root", root); !strings.Contains(r.stdout, "Something else") || !strings.Contains(r.stdout, "New description") {
+		t.Fatalf("descriptions not changed:\n%s", r.stdout)
+	}
+	if stdout() != before {
+		t.Error("description changed the projection")
+	}
+	assertCode(t, run(t, nil, "check", "--root", root), 0)
 }
