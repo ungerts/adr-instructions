@@ -433,7 +433,16 @@ Parsing rules:
   reported as `missing-chosen-option` info. Inline markup is ignored, so
   `**Chosen option**: …` matches.
 - Frontmatter starts only when the first line is `---` and ends at the next `---`
-  or `...` line. It is parsed as YAML. Extra properties are ignored.
+  or `...` line. It is parsed as one YAML document; anything after that
+  document is an error, not ignored. Extra properties are ignored. `status`,
+  `date` and each decision maker must be a single line without control
+  characters.
+- A selected section that leaves a code fence or HTML block open is an
+  `unclosed-block` error, because it would hide the generated content after it.
+- Reference links (`[text][label]`) are copied unchanged. If the definition
+  (`[label]: …`) is outside the selected sections, the link does not work in the
+  output and is reported as `unresolved-reference`. A label that included ADRs
+  define with different destinations is reported as `conflicting-reference`.
 
 ## Supported YADR format
 
@@ -527,6 +536,12 @@ match), or from `metadata.status` in YADR. YADR's `decided` is not a MADR
 keyword and therefore unrecognised; to include such ADRs, configure
 `acceptedStatuses: [accepted, decided]`. It is never inferred from the title, file name or prose.
 
+An ADR whose status is elsewhere counts as one without status and is therefore
+included by default. Two cases are reported as warnings, unless the status says
+`accepted`: frontmatter that does not start on the first line
+(`misplaced-frontmatter`), and a `Status: …` line or list item before the first
+section, as in MADR 2.x, or a `## Status` section (`status-outside-frontmatter`).
+
 Classification: the value is trimmed and lower-cased, and its first word
 (delimited by whitespace or `,;:()`) is compared with the MADR keywords.
 `superseded by ADR-0009` is *superseded*. `accepted-ish` or `not accepted`
@@ -537,6 +552,13 @@ A qualifier `partially` or `partly` before the keyword is skipped:
 `qualified-status` info, which says whether the ADR is included. To include
 such an ADR, add its full status value to `acceptedStatuses`; adding the class
 (`superseded`) would include every superseded ADR.
+
+A status such as `accepted, superseded by ADR-0009` is *accepted*, because its
+first word counts. If an accepted status also contains the word `superseded`,
+`deprecated` or `rejected`, the ADR is reported as `contradictory-status` and
+shown with its `Status:` line. Add the full value to `acceptedStatuses` to
+confirm it without the warning. `accepted; supersedes ADR-0045` is no
+contradiction.
 
 | Status | Default behaviour |
 |---|---|
@@ -556,8 +578,8 @@ such an ADR, add its full status value to `acceptedStatuses`; adding the class
 - `--include-non-accepted` / `includeNonAccepted` includes every ADR. A
   `Status:` line is then shown for every decision, and a note says that
   non-accepted decisions are not in force.
-- In the default style, any included ADR whose status is present and not
-  `accepted` gets a visible `Status:` line, whatever the options. A proposed,
+- In the default style, any included ADR whose status is contradictory, or
+  present and not `accepted`, gets a visible `Status:` line, whatever the options. A proposed,
   rejected, deprecated or superseded decision never appears as an accepted one.
   With `--compat maven`, as in the plugin, the line is shown only with
   `includeNonAccepted`; a non-accepted status added to `acceptedStatuses` is
@@ -570,7 +592,7 @@ flag `--diagnostics-format`:
 
 | Format | Output |
 |---|---|
-| `text` (default) | `<severity>: <source>[:<line>]: <message> [<code>]` |
+| `text` (default) | `<severity>: <source>[:<line>]: <message> [<code>]`, with control characters escaped (for example `\x1b`) |
 | `json` | JSON Lines: `{"severity":"warning","code":"…","source":"…","line":12,"message":"…"}` (`line` is 0 when unknown) |
 | `github` | GitHub Actions workflow commands, for example `::warning file=docs/decisions/0001.md,line=12,title=relative-link::…`, shown as pull-request annotations (`info` becomes `::notice`). Values are escaped as GitHub requires. |
 
@@ -580,30 +602,35 @@ text.
 | Code | Severity | Meaning |
 |---|---|---|
 | `invalid-utf8` | error | document is not valid UTF-8 |
-| `malformed-frontmatter` | error | unclosed frontmatter, invalid YAML, a non-mapping document, a non-scalar or duplicated `status` or `date`, `decision-makers` that is not a scalar or a list of scalars |
+| `malformed-frontmatter` | error | unclosed frontmatter, invalid YAML, a non-mapping document, more than one YAML document, line breaks or control characters in a property the tool reads, a non-scalar or duplicated `status` or `date`, `decision-makers` that is not a scalar or a list of scalars |
 | `malformed-yadr` | error | YADR: invalid YAML, not a mapping, more than one document, duplicate or non-scalar keys, merge keys, aliases that do not refer to a scalar, too many aliases |
 | `invalid-field` | error | YADR: a field has the wrong type, an unsupported tag, control characters, or several lines where one is required |
 | `conflicting-fields` | error | YADR: both names of a field are used, for example `good` and `positive` |
-| `unclosed-block` | error | YADR: a text leaves a code fence or HTML block open, which would hide the generated content after it |
+| `unclosed-block` | error | a section selected by the view, or any text in YADR, leaves a code fence or HTML block open, which would hide the generated content after it |
 | `missing-h1` | error | no H1 title (also for empty input), or no `title` in YADR |
 | `empty-h1` | error | H1 or YADR `title` without text |
 | `missing-decision-outcome` | error | no `## Decision Outcome`, or no `decision-outcome` in YADR |
 | `duplicate-decision-outcome` | error | more than one `## Decision Outcome` (ambiguous) |
 | `duplicate-subsection` | error | more than one `### Consequences`, `### Confirmation` or consequence part of the same name in Decision Outcome |
 | `duplicate-section` | error | an additional section selected by the view occurs more than once (ambiguous); not reported for unselected sections |
-| `managed-marker-in-content` | error | content selected by the view contains a managed-section marker |
+| `managed-marker-in-content` | error | the title, source name, status, date, decision makers or content selected by the view contain a managed-section marker |
 | `empty-decision-outcome` | warning | included ADR whose Decision Outcome, Consequences and Confirmation are all empty |
 | `relative-link` | warning | selected content of an included ADR contains a relative link or image, which is copied unchanged |
 | `heading-level-conflict` | warning (info for `###` in `consideredOptions` and `prosAndCons`) | selected content of an included ADR contains a top-level `####` heading, or a `###` heading in a selected additional section; for YADR, any heading of level 1–4 in a text; one finding per section and level |
 | `tool-directive-in-content` | warning | selected content of an included ADR contains an HTML-comment directive of a Markdown tool that applies beyond the comment (`markdownlint-disable-file`, `markdownlint-disable`/`-enable`, `-capture`/`-restore`, `-configure-file`, `prettier-ignore-start`/`-end`); copied unchanged, it would affect the rest of the generated file |
+| `unresolved-reference` | warning | selected content of an included ADR uses a link reference whose definition is outside the selected sections; one finding per label |
+| `misplaced-frontmatter` | warning | included ADR without status has a frontmatter block with a `status` that does not start on the first line and is ignored |
+| `status-outside-frontmatter` | warning | included ADR without status states one other than `accepted` in its text, where it is ignored |
 | `misplaced-subsection` | warning | included ADR has a `Consequences`, consequence-part or `Confirmation` heading that is not a `###` inside Decision Outcome |
 | `unknown-subsection` | warning | included ADR has a `###` subsection of Decision Outcome that is neither Consequences, a consequence part nor Confirmation, and `sections.decisionOutcomeSubsections` is `ignore`; its content is not projected |
 | `unknown-field` | warning | included YADR has a field that is not recognised, for example a misspelled one; its content is not projected |
 | `unknown-status` | warning | unrecognised status, excluded |
+| `contradictory-status` | warning | included ADR whose accepted status also says superseded, deprecated or rejected |
 | `qualified-status` | info | status keyword preceded by `partially` or `partly`; classified by the keyword |
 | `placeholder-title` | warning | included ADR whose H1 title is a template placeholder such as `{short title}`, usually a MADR template that is not excluded |
 | `duplicate-identifier` | warning | several files share the leading digits of their file name |
 | `duplicate-title` | warning | several ADRs share a title (case-insensitive) |
+| `conflicting-reference` | warning | included ADRs define the same link reference with different destinations; in a combined file the first one applies to all |
 | `line-threshold-exceeded` | warning | generated content exceeds a target's line threshold (`generate`, `check`) |
 | `no-status` | info | included ADR without status. With more than five, the `text` and `github` formats report one summary instead; `json` keeps one entry per file |
 | `missing-chosen-option` | info | Decision Outcome of an included ADR does not start with a chosen-option prefix, or `chosen-option.link` is missing in YADR |
@@ -626,7 +653,8 @@ Rules:
   `overlapping-copilot-instructions`) are only reported by `generate` (file
   mode) and `check`.
 - Content diagnostics (`relative-link`, `heading-level-conflict`,
-  `managed-marker-in-content`, `duplicate-section`) refer to the content
+  `managed-marker-in-content`, `duplicate-section`, `unclosed-block`,
+  `unresolved-reference`, `conflicting-reference`) refer to the content
   selected by the effective view. When targets use different views, the
   diagnostics of every view are reported before any file is written; a
   diagnostic already reported for one view is not repeated for another.
@@ -769,7 +797,8 @@ confirmation: ""
 
 - One-line strings are double-quoted, so no YAML parser reads `no` or a date as
   another type. Multi-line strings are literal blocks, or double-quoted when a
-  literal block could not represent them exactly.
+  literal block could not represent them exactly or they contain U+0085, U+2028
+  or U+2029, which YAML versions read differently.
 - YAML output is a serialization of the **projection**. It is not a YADR
   document and cannot be read back as input; this tool does not convert between
   MADR and YADR.
@@ -1163,12 +1192,21 @@ In the default `managed-section` write mode, the tool owns only this block:
 |---|---|
 | does not exist, or is empty | created (parent directories too) |
 | one valid managed section | the marker lines and the lines between them are replaced; every byte outside is preserved |
-| no markers, but generated by this tool or the Maven plugin as a whole file (generated marker present) | migrated: replaced by a managed section |
+| no markers, but generated by this tool or the Maven plugin as a whole file (the generated marker is its first line) | migrated: replaced by a managed section |
 | no markers, manually maintained | **refused**, unless `--initialize-managed-section` (append a section after the content) or `--overwrite-existing-file` (replace the file) |
 | unmatched, reversed, duplicated markers, or a marker sharing a line with other text | refused as malformed (also with the options above) |
+| not valid UTF-8 | **refused**, unless `--overwrite-existing-file` |
 
 - Markers are recognised on lines of their own, with surrounding spaces or tabs
-  allowed.
+  allowed, also after a byte order mark at the start of the file.
+- A generated marker proves that the tool owns a file only when it is the first
+  line (after an optional byte order mark and the frontmatter of the target)
+  and the file has no start or end marker. A file that quotes the marker, or
+  whose start and end markers were deleted below your own text, is treated as
+  manually maintained.
+- Text added below the content of a file that was generated as a whole cannot
+  be told apart from generated content and is replaced. Put your own text
+  outside a managed section instead.
 - Generated lines use the file's newline convention: CRLF if the file contains
   any CRLF, otherwise LF.
 - Every target is validated (read, markers checked, new content computed) before
@@ -1182,8 +1220,9 @@ In the default `managed-section` write mode, the tool owns only this block:
   some files were written, the error names the files already written.
 
 `--write-mode replace-file` lets the tool own the whole file (generated marker
-and body, no start/end markers). An existing, non-empty file without a
-generated marker is protected unless `--overwrite-existing-file` is given.
+and body, no start/end markers). An existing, non-empty file is
+protected unless it was generated as a whole, contains nothing but a managed
+section, or `--overwrite-existing-file` is given.
 
 ## Standard streams
 
@@ -1219,7 +1258,8 @@ ADRs being read.
 
 Repository-level commands read an optional `.adr-instructions.yaml` from the
 repository root (`--root`, default: the current directory). Use `--config` to
-choose another file. An explicitly named file must exist.
+choose another file. An explicitly named file must exist, and an empty value is
+rejected.
 
 ```yaml
 source: docs/decisions
@@ -1318,8 +1358,9 @@ Error messages name the first configured name.
 - Unknown keys, wrong types, invalid values and multiple YAML documents are
   rejected.
 - `--root` is relative to the current directory. `--config`, `--source`,
-  `--output` and the configured `source` are relative to the root, and must
-  stay inside it. A file argument of `extract` or `validate` is relative to the
+  `--output` and the configured `source` are relative to the root. All but
+  `--config` must stay inside it; a configuration file may be shared and lie
+  outside the root. A file argument of `extract` or `validate` is relative to the
   current directory. Its source identifier is its root-relative path when it
   lies inside the root.
 - There is no environment-variable configuration and no Git-root detection.
@@ -1412,13 +1453,14 @@ validation fails before the comparison, no report is written.
   is ever fetched.
 - Discovery never follows symbolic links. Matching links and special files
   (pipes, devices) are skipped with an info diagnostic, and a symlinked source
-  directory is rejected. Only regular files are read, and they are checked
+  directory is rejected, also when one of its parents below the root is a
+  symbolic link or a Windows junction. Only regular files are read, and they are checked
   before they are opened.
 - Source and output paths must resolve inside the repository root. An output
   path is rejected if any existing component is a symbolic link, if it exists
   and is not a regular file, if it is an ADR source, or if it would be
   discovered as one.
-- ADR content containing managed-section markers is rejected, so generated
+- ADR content or metadata containing managed-section markers is rejected, so generated
   files cannot get ambiguous section boundaries. This applies to every section
   a view selects.
 - Views select content; they are not a permission system or confidentiality
@@ -1500,6 +1542,12 @@ by both tools as far as the plugin preserves them.
 - With `sections.decisionOutcomeSubsections: include`, a `####` heading
   inside an included subsection ends up above the generated `#####`
   subsection heading in the hierarchy (reported as `heading-level-conflict`).
+- Reference links are not resolved (only reported); links written as HTML are
+  copied without any report.
+- Text added below a file that was generated as a whole is replaced (see
+  [Managed sections](#managed-sections)).
+- Deeply nested block quotes are slow to parse: 100 KB of `>` characters take
+  seconds.
 - Views cannot detect constraints written in arbitrary prose; only the
   sections listed in [Views](#views) are recognised.
 - `misplaced-subsection` messages describe the legacy projection.
@@ -1534,6 +1582,7 @@ go test ./internal/madr -fuzz FuzzParseYADR -fuzztime 30s
 go test ./internal/instructions -fuzz FuzzApply -fuzztime 30s
 go test ./internal/instructions -fuzz FuzzViewProjection -fuzztime 30s
 go test ./internal/instructions -fuzz FuzzYAMLString -fuzztime 30s
+go test ./internal/instructions -fuzz FuzzMADRIsolation -fuzztime 30s   # also FuzzYADRIsolation, FuzzNewlines
 bash scripts/e2e.sh ./adr-instructions    # end-to-end shell pipelines (needs jq)
 bash scripts/corpus.sh ./adr-instructions /path/to/clone[@docs/decisions]  # diagnostics statistics of real repositories
 goreleaser check                          # validate .goreleaser.yaml

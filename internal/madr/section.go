@@ -141,6 +141,11 @@ type Document struct {
 	// duplicates holds, for additional sections that occur more than once,
 	// the document line of the second heading.
 	duplicates map[SectionID]int
+	// unclosed holds, for sections that leave a code fence or HTML block
+	// open, the document line of that block.
+	unclosed map[SectionID]int
+	// references holds the reference links and definitions of each section.
+	references map[SectionID]sectionReferences
 }
 
 // Section returns the content of the section id, or "" when it is absent or
@@ -168,20 +173,29 @@ func (d Document) Findings(selection []SectionID) []Diagnostic {
 			diags = append(diags, d.content[id]...)
 		}
 	}
+	diags = append(diags, d.unresolvedReferences(selection)...)
 	diags = append(diags, d.structural...)
 	sortByLine(diags)
 	return diags
 }
 
 // CheckSelection reports errors that make a projection of the selected
-// sections ambiguous: an additional section that occurs more than once.
-// Duplicates of sections that are not selected are ignored, as they are by
-// the legacy projection.
+// sections ambiguous or unsafe: an additional section that occurs more than
+// once, and a section that leaves a code fence or HTML block open, which would
+// hide the generated content after it. Sections that are not selected are
+// ignored.
 func (d Document) CheckSelection(selection []SectionID) []Diagnostic {
 	var diags []Diagnostic
 	for _, id := range SectionIDs() {
+		if !slices.Contains(selection, id) {
+			continue
+		}
+		if line, open := d.unclosed[id]; open {
+			diags = append(diags, Diagnostic{Code: "unclosed-block", Severity: Error, Source: d.Source, Line: line,
+				Message: fmt.Sprintf("'%s' leaves a code fence or HTML block open, which would hide the generated content after it", DefaultHeading(id))})
+		}
 		line, dup := d.duplicates[id]
-		if !dup || !slices.Contains(selection, id) {
+		if !dup {
 			continue
 		}
 		diags = append(diags, Diagnostic{Code: "duplicate-section", Severity: Error, Source: d.Source, Line: line,

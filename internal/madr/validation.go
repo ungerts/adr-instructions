@@ -18,6 +18,8 @@ import (
 //   - unknown-status (warning): excluded ADR with an unrecognised status.
 //   - qualified-status (info): ADR whose status keyword is preceded by a
 //     qualifier such as "partially", included or not.
+//   - contradictory-status (warning): included ADR whose accepted status also
+//     says superseded, deprecated or rejected.
 //   - empty-decision-outcome (warning): included ADR whose Decision Outcome,
 //     Consequences and Confirmation are all empty.
 //   - the findings recorded by Parse (relative-link, heading-level-conflict,
@@ -28,6 +30,8 @@ import (
 //     of their file name.
 //   - duplicate-title (warning): several ADRs share a title, compared
 //     case-insensitively.
+//   - conflicting-reference (warning): included ADRs define the same link
+//     reference with different destinations.
 func Validate(adrs []ADR, p Policy) []Diagnostic {
 	var diags []Diagnostic
 	for _, a := range adrs {
@@ -58,6 +62,10 @@ func Validate(adrs []ADR, p Policy) []Diagnostic {
 			diags = append(diags, Diagnostic{Code: "qualified-status", Severity: Info, Source: a.Source,
 				Message: fmt.Sprintf("ADR has the qualified status %q, which is treated as %s and %s", a.Status.Raw, a.Status.Class, effect)})
 		}
+		if included && a.Status.Contradictory() && !p.listsValue(a.Status) {
+			diags = append(diags, Diagnostic{Code: "contradictory-status", Severity: Warning, Source: a.Source,
+				Message: fmt.Sprintf("ADR has the status %q, which starts with 'accepted' and is therefore included, although it also says that the decision is not in force; state one status", a.Status.Raw)})
+		}
 		if included && a.Decision == "" && a.Consequences == "" && a.Confirmation == "" {
 			diags = append(diags, Diagnostic{Code: "empty-decision-outcome", Severity: Warning, Source: a.Source,
 				Message: "ADR has an empty " + outcome})
@@ -71,6 +79,7 @@ func Validate(adrs []ADR, p Policy) []Diagnostic {
 	diags = append(diags, duplicates(adrs, "duplicate-title", "ADR title", func(a ADR) string {
 		return strings.ToLower(strings.TrimSpace(a.Title))
 	})...)
+	diags = append(diags, conflictingReferences(adrs, p)...)
 	return diags
 }
 

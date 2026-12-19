@@ -120,6 +120,13 @@ func (o *options) resolveRoot() (string, error) {
 // settings resolves the effective settings: explicitly supplied flags
 // override the configuration file, which overrides the defaults.
 func (o *options) settings(cmd *cobra.Command) (root string, s config.Settings, err error) {
+	// An empty value usually comes from an unset shell variable. It must not
+	// silently select the default file.
+	for _, f := range []struct{ name, value string }{{"config", o.config}, {"output", o.output}} {
+		if cmd.Flags().Changed(f.name) && f.value == "" {
+			return "", s, usageError("--%s must not be empty", f.name)
+		}
+	}
 	root, err = o.resolveRoot()
 	if err != nil {
 		return "", s, err

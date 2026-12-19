@@ -32,6 +32,10 @@ type ADR struct {
 	// relative links). They are reported by Validate for included ADRs only.
 	Findings []Diagnostic
 
+	// References are the link definitions in the selected sections; nil when
+	// there are none. Validate compares them across included ADRs.
+	References []Reference
+
 	// format is the concrete syntax of the source, "" for MADR. It only
 	// selects the wording of diagnostics.
 	format Format

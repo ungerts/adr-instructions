@@ -72,6 +72,9 @@ type block struct {
 //     Decision Outcome whose lead does not start with a chosen-option prefix
 //     is recorded as info (missing-chosen-option). Findings are ordered by
 //     line.
+//   - A status outside the frontmatter is never used, but recorded as a
+//     warning (misplaced-frontmatter, status-outside-frontmatter), as are
+//     reference links without their definition (unresolved-reference).
 func Parse(source string, content []byte, opts Options) (ADR, []Diagnostic) {
 	doc, diags := ParseDocument(source, content, opts)
 	return doc.ADR, diags
@@ -291,11 +294,30 @@ func ParseDocument(source string, content []byte, opts Options) (Document, []Dia
 					doc.content = map[SectionID][]Diagnostic{}
 				}
 				doc.content[r.id] = append(doc.content[r.id], contentFindings(b, body, source, docLine(b.line), IsCore(r.id))...)
+				doc.addReferences(r.id, b, docLine(b.line))
 			}
 		}
 	}
 	for id, diags := range doc.content {
 		doc.content[id] = bundleHeadingConflicts(id, diags, true)
+	}
+
+	// A block that is still open at the end of a section would continue in the
+	// generated content after it. Only a section that ends with the document
+	// can have one: any other section ends at a top-level heading.
+	for _, r := range ranges {
+		if r.end == len(lines) && leavesBlockOpen(slice(lines, r.start, r.end)) {
+			if doc.unclosed == nil {
+				doc.unclosed = map[SectionID]int{}
+			}
+			doc.unclosed[r.id] = docLine(blocks[len(blocks)-1].line)
+		}
+	}
+
+	if adr.Status.Class == StatusMissing {
+		if code, line, msg := ignoredStatus(fm.body, lines, headings, blocks, titleIndex, di); code != "" {
+			doc.structural = append(doc.structural, Diagnostic{Code: code, Severity: Warning, Source: source, Line: docLine(line), Message: msg})
+		}
 	}
 
 	// Consequences, consequence-part and Confirmation headings that are not
@@ -351,7 +373,16 @@ func ParseDocument(source string, content []byte, opts Options) (Document, []Dia
 	}
 
 	adr.Findings = doc.Findings(LegacySelection)
+	adr.References = doc.References(LegacySelection)
 	return doc, nil
+}
+
+// leavesBlockOpen reports whether text leaves a code fence or HTML block open,
+// so that Markdown written after it would become part of that block.
+func leavesBlockOpen(text string) bool {
+	const sentinel = "end"
+	headings, _ := parseBody([]byte(text + "\n\n# " + sentinel))
+	return len(headings) == 0 || headings[len(headings)-1].raw != sentinel
 }
 
 // startsWithChosenOption reports whether the first top-level block in the

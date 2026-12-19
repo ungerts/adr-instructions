@@ -3,6 +3,7 @@ package madr
 import (
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // StatusClass is the normalised lifecycle class of an ADR status.
@@ -95,6 +96,21 @@ func ParseStatus(raw string) Status {
 	return Status{Raw: raw, Class: class, Qualifier: qualifier}
 }
 
+// Contradictory reports whether an accepted status also says that the ADR is
+// superseded, deprecated or rejected, as in "accepted, superseded by
+// ADR-0009". The class stays accepted. "supersedes" is no contradiction.
+func (s Status) Contradictory() bool {
+	if s.Class != StatusAccepted {
+		return false
+	}
+	for _, word := range strings.FieldsFunc(strings.ToLower(s.Raw), func(r rune) bool { return !unicode.IsLetter(r) }) {
+		if word == "superseded" || word == "deprecated" || word == "rejected" {
+			return true
+		}
+	}
+	return false
+}
+
 // firstStatusWord splits s at its first status delimiter.
 func firstStatusWord(s string) (word, rest string) {
 	if i := strings.IndexFunc(s, isStatusDelimiter); i >= 0 {
@@ -151,15 +167,24 @@ func (p Policy) Includes(s Status) bool {
 
 // accepts reports whether s is listed in the accepted statuses.
 func (p Policy) accepts(s Status) bool {
-	raw := strings.ToLower(s.Raw)
+	if p.listsValue(s) {
+		return true
+	}
 	class := s.Class.String()
 	for _, accepted := range p.AcceptedStatuses {
-		a := strings.ToLower(strings.TrimSpace(accepted))
-		if a == raw || (s.Class != StatusUnrecognized && a == class) {
+		if s.Class != StatusUnrecognized && strings.ToLower(strings.TrimSpace(accepted)) == class {
 			return true
 		}
 	}
 	return false
+}
+
+// listsValue reports whether the full status value of s is listed in the
+// accepted statuses.
+func (p Policy) listsValue(s Status) bool {
+	return slices.ContainsFunc(p.AcceptedStatuses, func(accepted string) bool {
+		return strings.ToLower(strings.TrimSpace(accepted)) == strings.ToLower(s.Raw)
+	})
 }
 
 // Select splits adrs into included and excluded ADRs, preserving order.

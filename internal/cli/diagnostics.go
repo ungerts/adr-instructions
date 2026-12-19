@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -38,7 +39,8 @@ type diagnosticJSON struct {
 // reportDiagnostics writes diagnostics to the command's stderr in the format
 // selected with --diagnostics-format:
 //
-//   - text: "<severity>: <source>[:<line>]: <message> [<code>]"
+//   - text: "<severity>: <source>[:<line>]: <message> [<code>]", with control
+//     characters escaped
 //   - json: one JSON object per line (JSON Lines)
 //   - github: GitHub Actions workflow commands (::error, ::warning, ::notice),
 //     which show up as annotations on pull requests
@@ -61,9 +63,26 @@ func writeDiagnostics(w io.Writer, format string, diags []madr.Diagnostic) {
 		case diagGitHub:
 			fmt.Fprintln(w, githubAnnotation(d))
 		default:
-			fmt.Fprintln(w, d.String())
+			fmt.Fprintln(w, escapeControl(d.String()))
 		}
 	}
+}
+
+// escapeControl escapes control characters other than line breaks and tabs, so
+// that ADR content quoted in a message cannot control the terminal.
+func escapeControl(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case !unicode.IsControl(r) || r == '\n' || r == '\t':
+			b.WriteRune(r)
+		case r < 0x80:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		default:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		}
+	}
+	return b.String()
 }
 
 // noStatusSummaryThreshold is the number of no-status diagnostics above which

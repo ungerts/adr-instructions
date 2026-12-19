@@ -70,7 +70,7 @@ type RenderOptions struct {
 	// ShowAllStatuses renders a Status line for every ADR. It is set when
 	// non-accepted ADRs are explicitly included. In the default style, a
 	// Status line is also rendered for every ADR whose status is present and
-	// not "accepted".
+	// not "accepted", or contradictory (madr.Status.Contradictory).
 	ShowAllStatuses bool
 	// ShowMetadata renders Date and Decision makers lines when present.
 	ShowMetadata bool
@@ -174,7 +174,7 @@ func showStatus(s madr.Status, opts RenderOptions) bool {
 	if opts.ShowAllStatuses {
 		return true
 	}
-	return s.Class != madr.StatusAccepted && s.Class != madr.StatusMissing
+	return s.Class != madr.StatusAccepted && s.Class != madr.StatusMissing || s.Contradictory()
 }
 
 // codeSpan renders s as an inline code span that is valid for any content:

@@ -25,8 +25,9 @@ By default only the managed section between
   <!-- adr-instructions:end -->
 is replaced; content outside it is preserved byte for byte. A missing or
 empty file is created with a managed section. A file without markers is never
-modified unless --initialize-managed-section or --overwrite-existing-file is
-given. Every target is validated before any file
+modified unless this tool or the Maven plugin generated it as a whole (the
+generated marker is its first line), or --initialize-managed-section or
+--overwrite-existing-file is given. Every target is validated before any file
 is written, and unchanged files are not rewritten.
 
 --output - prints the canonical instructions (Markdown, JSON or YAML) to

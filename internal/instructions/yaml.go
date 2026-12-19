@@ -80,7 +80,9 @@ func yamlNode(dec *json.Decoder) (*yaml.Node, error) {
 // survives a round trip, otherwise a double-quoted scalar.
 func yamlString(s string) *yaml.Node {
 	n := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s, Style: yaml.DoubleQuotedStyle}
-	if !strings.Contains(s, "\n") {
+	// YAML 1.1 parsers read U+0085, U+2028 and U+2029 as line breaks, YAML 1.2
+	// parsers do not; only the escaped form is the same for both.
+	if !strings.Contains(s, "\n") || strings.ContainsAny(s, "\u0085\u2028\u2029") {
 		return n
 	}
 	literal := *n

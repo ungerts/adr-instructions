@@ -297,6 +297,7 @@ func FuzzApply(f *testing.F) {
 	f.Add([]byte("# Mine\n"+StartMarker+"\nold\n"+EndMarker+"\nafter"), false)
 	f.Add([]byte(EndMarker+"\r\n"+StartMarker), true)
 	f.Add([]byte("x "+StartMarker), true)
+	f.Add([]byte("mine\n"+GeneratedMarker+"\n"), false)
 	f.Fuzz(func(t *testing.T, existing []byte, initialize bool) {
 		out, err := Apply(existing, body, ApplyOptions{Mode: ManagedSection, InitializeManagedSection: initialize})
 		if err != nil {
@@ -316,7 +317,7 @@ func FuzzApply(f *testing.F) {
 			if !bytes.Equal(out[:region.Start], existing[:old.Start]) || !bytes.Equal(out[region.End:], existing[old.End:]) {
 				t.Fatalf("content outside the managed section changed")
 			}
-		} else if initialize && !bytes.HasPrefix(out, existing) && !hasGeneratedMarker(existing) {
+		} else if !bytes.HasPrefix(out, existing) && !generatedAsWhole(existing, "") {
 			t.Fatalf("initialization did not preserve existing content")
 		}
 	})

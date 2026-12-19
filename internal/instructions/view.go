@@ -141,20 +141,21 @@ func (p Projection) Content(id madr.SectionID) string {
 func ProjectedADR(d madr.Document, v View) madr.ADR {
 	a := d.ADR
 	a.Findings = d.Findings(v.Selection())
+	a.References = d.References(v.Selection())
 	return a
 }
 
 // CheckProjection reports errors that make a document unsafe to project
 // with a view: selected additional sections that occur more than once
-// (duplicate-section) and selected content that contains a managed-section
-// marker (managed-marker-in-content). For the legacy view the result equals
-// CheckContent.
+// (duplicate-section), selected sections that leave a block open
+// (unclosed-block), and metadata or selected content that contains a
+// managed-section marker (managed-marker-in-content).
 func CheckProjection(d madr.Document, v View) []madr.Diagnostic {
 	sel := v.Selection()
 	if diags := d.CheckSelection(sel); len(diags) > 0 {
 		return diags
 	}
-	fields := []string{d.Title}
+	fields := metadataFields(d.ADR)
 	for _, id := range sel {
 		fields = append(fields, d.Section(id))
 	}

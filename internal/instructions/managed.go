@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ungerts/adr-instructions/internal/madr"
 )
@@ -84,12 +85,15 @@ type Region struct {
 
 // Locate finds the managed section in content. It returns found == false
 // when no marker occurs. A marker must occupy a line of its own (surrounding
-// spaces and tabs allowed); markers embedded in other text, a missing start
-// or end marker, reversed markers and multiple sections are rejected with
-// ErrMalformedManagedSection.
+// spaces and tabs allowed, also after a leading byte order mark); markers
+// embedded in other text, a missing start or end marker, reversed markers and
+// multiple sections are rejected with ErrMalformedManagedSection.
 func Locate(content []byte) (region Region, found bool, err error) {
 	var starts, ends []lineSpan
 	for _, l := range splitLines(content) {
+		if l.start == 0 && bytes.HasPrefix(content, utf8BOM) {
+			l.start = len(utf8BOM)
+		}
 		text := strings.TrimRight(string(content[l.start:l.contentEnd]), "\r")
 		trimmed := strings.Trim(text, " \t")
 		switch {
@@ -116,6 +120,8 @@ func Locate(content []byte) (region Region, found bool, err error) {
 	s, e := starts[0], ends[0]
 	return Region{Start: s.start, End: e.end, Body: content[s.end:e.start]}, true, nil
 }
+
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
 type lineSpan struct{ start, contentEnd, end int }
 
@@ -158,15 +164,20 @@ type ApplyOptions struct {
 //   - New or empty file: the managed section only.
 //   - Valid managed section: only the marker lines and the lines between them
 //     are replaced; all bytes before and after are preserved exactly.
-//   - No markers, but a generated marker (legacy whole-file output, including
-//     Maven plugin output): replaced by a managed section (migration).
+//   - No markers, but generated as a whole (it starts with a generated marker,
+//     including Maven plugin output): replaced by a managed section
+//     (migration). Text appended to such a file cannot be told apart from
+//     generated content and is replaced too.
 //   - No markers otherwise: ErrUnmanagedFile, unless InitializeManagedSection
 //     (append a section after the existing content) or OverwriteExistingFile
 //     (replace the whole file) is set.
 //
 // Replace-file mode writes the generated content as the whole file. An
-// existing, non-empty file without a generated marker is protected unless
-// OverwriteExistingFile is set.
+// existing, non-empty file is protected unless it was generated as a whole,
+// holds nothing but a managed section, or OverwriteExistingFile is set.
+//
+// A file that is not valid UTF-8 is refused unless OverwriteExistingFile is
+// set, because appending UTF-8 text to it would corrupt it.
 //
 // The newline convention of an existing file (CRLF if it contains any CRLF,
 // otherwise LF) is used for the generated lines.
@@ -181,10 +192,13 @@ func Apply(existing []byte, body string, opts ApplyOptions) ([]byte, error) {
 		return []byte(strings.ReplaceAll(s, "\n", nl))
 	}
 	empty := len(existing) == 0
+	if !utf8.Valid(existing) && !opts.OverwriteExistingFile {
+		return nil, fmt.Errorf("%w: it is not valid UTF-8 (convert it, or use --overwrite-existing-file)", ErrUnmanagedFile)
+	}
 
 	if opts.Mode == ReplaceFile {
-		if !empty && !hasGeneratedMarker(existing) && !opts.OverwriteExistingFile {
-			return nil, fmt.Errorf("%w: it has no generated marker; refusing to replace it (use --overwrite-existing-file to replace it)", ErrUnmanagedFile)
+		if !empty && !ownsWholeFile(existing, opts.NewFilePrefix) && !opts.OverwriteExistingFile {
+			return nil, fmt.Errorf("%w: it may contain manually written text; refusing to replace it (use --overwrite-existing-file to replace it)", ErrUnmanagedFile)
 		}
 		return convert(opts.NewFilePrefix + GeneratedContent(body, opts.Style)), nil
 	}
@@ -207,7 +221,7 @@ func Apply(existing []byte, body string, opts ApplyOptions) ([]byte, error) {
 	}
 
 	switch {
-	case hasGeneratedMarker(existing):
+	case generatedAsWhole(existing, opts.NewFilePrefix):
 		return whole, nil
 	case opts.InitializeManagedSection:
 		out := append([]byte{}, existing...)
@@ -235,8 +249,35 @@ func endsWithBlankLine(b []byte) bool {
 	return len(lines) < 2 || strings.TrimSpace(lines[len(lines)-2]) == ""
 }
 
-func hasGeneratedMarker(content []byte) bool {
-	return bytes.Contains(content, []byte(GeneratedMarker)) || bytes.Contains(content, []byte(LegacyGeneratedMarker))
+// withoutFilePrefix returns content with LF line endings and without a byte
+// order mark, the prefix of the target and surrounding whitespace.
+func withoutFilePrefix(content []byte, prefix string) string {
+	s := strings.ReplaceAll(string(bytes.TrimPrefix(content, utf8BOM)), "\r\n", "\n")
+	return strings.TrimSpace(strings.TrimPrefix(s, prefix))
+}
+
+// generatedAsWhole reports whether the tool or the Maven plugin wrote content
+// as a whole file without managed section: a generated marker is its first
+// line, after at most a byte order mark and the prefix of the target. A marker
+// elsewhere proves nothing: the file may quote it, or be a manually maintained
+// file whose section markers were deleted.
+func generatedAsWhole(content []byte, prefix string) bool {
+	s := withoutFilePrefix(content, prefix)
+	first, _, _ := strings.Cut(s, "\n")
+	first = strings.TrimSpace(first)
+	return (first == GeneratedMarker || first == LegacyGeneratedMarker) &&
+		!strings.Contains(s, StartMarker) && !strings.Contains(s, EndMarker)
+}
+
+// ownsWholeFile reports whether content holds no manually written text: it was
+// generated as a whole or consists of a managed section only.
+func ownsWholeFile(content []byte, prefix string) bool {
+	if generatedAsWhole(content, prefix) {
+		return true
+	}
+	region, found, err := Locate(content)
+	return err == nil && found && withoutFilePrefix(content[:region.Start], prefix) == "" &&
+		len(bytes.TrimSpace(content[region.End:])) == 0
 }
 
 // CheckState is the result of comparing an instruction file with the
@@ -322,9 +363,14 @@ func lf(b []byte) string {
 }
 
 // CheckContent reports ADR content that would make managed sections
-// ambiguous: any selected line containing a managed-section marker.
+// ambiguous: metadata or a selected line containing a managed-section marker.
 func CheckContent(a madr.ADR) []madr.Diagnostic {
-	return markerCheck(a.Source, []string{a.Title, a.Decision, a.Consequences, a.Confirmation})
+	return markerCheck(a.Source, append(metadataFields(a), a.Decision, a.Consequences, a.Confirmation))
+}
+
+// metadataFields returns the metadata of an ADR that can be rendered.
+func metadataFields(a madr.ADR) []string {
+	return append([]string{a.Title, a.Source, a.Status.Raw, a.Date}, a.DecisionMakers...)
 }
 
 func markerCheck(source string, fields []string) []madr.Diagnostic {

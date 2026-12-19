@@ -2,13 +2,10 @@ package madr
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
@@ -61,6 +58,7 @@ func ParseYADR(source string, content []byte) (Document, []Diagnostic) {
 		p.doc.content[id] = bundleHeadingConflicts(id, diags, false)
 	}
 	p.doc.ADR.Findings = p.doc.Findings(LegacySelection)
+	p.doc.ADR.References = p.doc.References(LegacySelection)
 	return p.doc, nil
 }
 
@@ -95,9 +93,8 @@ func (p *yadrParser) load(content []byte) *yaml.Node {
 		}
 		p.fail("malformed-yadr", line, "invalid YAML: %s", msg)
 	}
-	dec := yaml.NewDecoder(strings.NewReader(normalizeNewlines(string(content))))
-	var doc, extra yaml.Node
-	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
+	doc, extraLine, err := decodeYAML(normalizeNewlines(string(content)))
+	if err != nil {
 		malformed(err)
 		return nil
 	}
@@ -105,12 +102,8 @@ func (p *yadrParser) load(content []byte) *yaml.Node {
 		p.fail("malformed-yadr", 0, "a YADR document must be a YAML mapping")
 		return nil
 	}
-	switch err := dec.Decode(&extra); {
-	case err == nil:
-		p.fail("malformed-yadr", extra.Line, "input contains more than one YAML document; store one ADR per file")
-		return nil
-	case !errors.Is(err, io.EOF):
-		malformed(err)
+	if extraLine > 0 {
+		p.fail("malformed-yadr", extraLine, "input contains more than one YAML document; store one ADR per file")
 		return nil
 	}
 	aliases, size := 0, 0
@@ -268,7 +261,7 @@ func (p *yadrParser) text(n *yaml.Node, path string) fragment {
 	}
 	lines := strings.Split(normalizeNewlines(value.Value), "\n")
 	f := fragment{text: slice(lines, 0, len(lines)), line: n.Line}
-	if strings.IndexFunc(f.text, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) >= 0 {
+	if hasControl(f.text, "\n") {
 		p.fail("invalid-field", n.Line, "%q contains control characters", path)
 		return fragment{}
 	}
@@ -298,9 +291,7 @@ func (p *yadrParser) prose(id SectionID, n *yaml.Node, path string) string {
 	if f.text == "" {
 		return ""
 	}
-	const sentinel = "end"
-	headings, _ := parseBody([]byte(f.text + "\n\n# " + sentinel))
-	if len(headings) == 0 || headings[len(headings)-1].raw != sentinel {
+	if leavesBlockOpen(f.text) {
 		p.fail("unclosed-block", n.Line, "%q leaves a code fence or HTML block open, which would hide the generated content after it", path)
 		return ""
 	}
@@ -351,6 +342,7 @@ func (p *yadrParser) findings(id SectionID, f fragment) {
 			}
 			p.doc.content[id] = append(p.doc.content[id], diags...)
 		}
+		p.doc.addReferences(id, b, line)
 	}
 }
 

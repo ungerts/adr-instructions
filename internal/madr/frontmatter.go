@@ -68,10 +68,15 @@ func splitFrontmatter(text string) (frontmatter, error) {
 //   - date: a scalar, kept as written (not reformatted).
 //   - decision-makers: a scalar (one entry) or a sequence of scalars, kept as
 //     written; a comma-separated scalar is not split.
+//
+// The source must be a single YAML document.
 func parseMetadata(src string) (metadata, error) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(src), &doc); err != nil {
+	doc, extraLine, err := decodeYAML(src)
+	if err != nil {
 		return metadata{}, fmt.Errorf("invalid YAML frontmatter: %w", err)
+	}
+	if extraLine > 0 {
+		return metadata{}, fmt.Errorf("YAML frontmatter contains more than one YAML document")
 	}
 	if doc.Kind == 0 || len(doc.Content) == 0 {
 		return metadata{}, nil // empty frontmatter
@@ -101,7 +106,6 @@ func parseMetadata(src string) (metadata, error) {
 	}
 
 	var m metadata
-	var err error
 	if m.status, err = scalar(values["status"], "status"); err != nil {
 		return metadata{}, err
 	}
@@ -130,7 +134,9 @@ func parseMetadata(src string) (metadata, error) {
 	return m, nil
 }
 
-// scalar returns the trimmed value of a scalar node; nil and null are "".
+// scalar returns the trimmed value of a scalar node; nil and null are "". The
+// values are rendered on one line, so line breaks and other control characters
+// are rejected.
 func scalar(n *yaml.Node, name string) (string, error) {
 	if n == nil {
 		return "", nil
@@ -141,5 +147,9 @@ func scalar(n *yaml.Node, name string) (string, error) {
 	if n.Tag == "!!null" {
 		return "", nil
 	}
-	return strings.TrimSpace(n.Value), nil
+	value := strings.TrimSpace(n.Value)
+	if hasControl(value, "") {
+		return "", fmt.Errorf("YAML frontmatter %q must be a single line without control characters", name)
+	}
+	return value, nil
 }
