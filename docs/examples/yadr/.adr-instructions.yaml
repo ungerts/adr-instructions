@@ -1,0 +1,25 @@
+# Example: ADRs written as YADR (YAML). Run from this directory, for example:
+#   adr-instructions extract docs/decisions/0001-use-outbox.yaml --view full --format yaml
+#   adr-instructions generate --output - --format yaml
+
+source: docs/decisions
+
+# List madr as well for a mixed collection.
+inputFormats:
+  - yadr
+
+views:
+  # Every supported section. "full" is an ordinary view name, not a built-in.
+  full:
+    description: All supported ADR information
+    includeSections:
+      - confirmation
+      - context
+      - decisionDrivers
+      - consideredOptions
+      - prosAndCons
+      - moreInformation
+      - patterns
+      - antiPatterns
+      - agentGuidance
+      - implementationReferences

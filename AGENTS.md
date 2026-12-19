@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`adr-instructions` is an offline Go CLI that projects MADR documents into
+`adr-instructions` is an offline Go CLI that projects MADR and YADR documents into
 deterministic instruction files for coding agents. ADRs are the source of
 truth; generated instructions are context, not proof of compliance.
 
@@ -13,7 +13,10 @@ and `docs/examples/` are fixtures and examples, never policy for this codebase.
 - Copy selected ADR content verbatim, sliced from the source by line range.
   Never re-render, summarize, translate, infer, rewrite links, or shift heading
   levels; report such problems as diagnostics instead.
-- Limit normalization to what README "Supported MADR format" lists.
+- YADR values are copied as decoded by YAML; add only the structure README
+  "Supported YADR format" lists.
+- Limit normalization to what README "Supported MADR format" and "Supported
+  YADR format" list.
 - Keep output identical for identical input: no timestamps, absolute paths,
   environment- or locale-dependent text, or map iteration order.
 - Add no network access, telemetry, or language model use.
@@ -23,7 +26,7 @@ and `docs/examples/` are fixtures and examples, never policy for this codebase.
 
 ## Package boundaries
 
-- `internal/madr` (parsing, status, validation) and `internal/instructions`
+- `internal/madr` (MADR and YADR parsing, status, validation) and `internal/instructions`
   (views, rendering, managed sections, diff) perform no I/O. Keep them pure.
 - Put discovery, path checks, reads, and writes in `internal/repository`;
   configuration loading and validation in `internal/config`.
@@ -56,7 +59,7 @@ and `docs/examples/` are fixtures and examples, never policy for this codebase.
 - When observable behavior changes, update `README.md` (including its
   diagnostic, flag, and configuration tables) and the Cobra help text.
 - Do not edit `testdata/reference`: it is copied unmodified from the Maven
-  plugin (see its `NOTICE.md`).
+  plugin (see its `NOTICE.md`). The same holds for `testdata/yadr/upstream`.
 
 ## Verification
 
@@ -73,7 +76,9 @@ When relevant, also run:
 - CLI, stream, or file-writing changes:
   `go build -o adr-instructions ./cmd/adr-instructions`, then
   `bash scripts/e2e.sh ./adr-instructions` (needs Bash and `jq`).
-- Parser changes: `go test ./internal/madr -fuzz FuzzParse -fuzztime 30s`.
+- Parser changes: `go test ./internal/madr -fuzz 'FuzzParse$' -fuzztime 30s`;
+  for YADR, use `FuzzParseYADR`. YAML output: `FuzzYAMLString` in
+  `internal/instructions`.
 - Managed-section changes:
   `go test ./internal/instructions -fuzz FuzzApply -fuzztime 30s`; for views,
   use `FuzzViewProjection` instead.

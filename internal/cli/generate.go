@@ -29,9 +29,12 @@ modified unless --initialize-managed-section or --overwrite-existing-file is
 given. Every target is validated before any file
 is written, and unchanged files are not rewritten.
 
---output - prints the canonical instructions (Markdown or JSON) to standard
-output instead. That mode does not read or write instruction files, emits no
-markers and ignores configured targets.
+--output - prints the canonical instructions (Markdown, JSON or YAML) to
+standard output instead. That mode does not read or write instruction files,
+emits no markers and ignores configured targets.
+
+ADRs are read as MADR (*.md) unless inputFormats or --input-format enables YADR
+(*.yaml, *.yml); both can be enabled for a mixed collection.
 
 --dry-run runs the full pipeline, including reading and validating existing
 instruction files, and prints which files would change without touching them.
@@ -46,6 +49,9 @@ file is written.`,
   adr-instructions generate --dry-run
   adr-instructions generate --output -
   adr-instructions generate --output - --format json
+  adr-instructions generate --output - --format yaml
+  adr-instructions generate --input-format madr --input-format yadr
+  adr-instructions generate --input-format yadr --source - --output - < decision.yaml
   adr-instructions generate --output - --view planning
   adr-instructions generate --output - --view review --format json | jq '.decisions[]'
   adr-instructions generate --target review-context
@@ -57,6 +63,7 @@ file is written.`,
 	}
 	o.addRootFlags(cmd)
 	o.addSourceFlags(cmd, true)
+	o.addInputFormatFlag(cmd)
 	o.addSourceNameFlag(cmd)
 	o.addTargetFlags(cmd)
 	cmd.Flags().StringVar(&o.output, "output", "", `output file for a single target, or "-" for standard output`)
@@ -84,7 +91,7 @@ func runGenerate(cmd *cobra.Command, o *options) error {
 			}
 		}
 	} else if o.format != "markdown" {
-		return usageError("--format json is only supported with --output -; instruction files are Markdown")
+		return usageError("--format %s is only supported with --output -; instruction files are Markdown", o.format)
 	}
 
 	root, s, err := o.settings(cmd)
@@ -132,8 +139,8 @@ func runGenerate(cmd *cobra.Command, o *options) error {
 
 	if stdoutMode {
 		out := []byte(bodies[views[0].Name()])
-		if o.format == "json" {
-			if out, err = instructions.ViewCollectionJSONBytes(result.included, views[0]); err != nil {
+		if o.format != "markdown" {
+			if out, err = o.structuredOutput(instructions.ViewCollectionJSONBytes(result.included, views[0])); err != nil {
 				return err
 			}
 		}

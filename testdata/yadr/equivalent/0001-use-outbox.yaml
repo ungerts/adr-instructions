@@ -1,0 +1,71 @@
+# Equivalent to 0001-use-outbox.md; see TestYADRMatchesMADR.
+metadata:
+  status: accepted
+  date: 2026-01-01
+  decision-makers: [Architecture Team, Ops]
+
+title: Use a `transactional` outbox
+
+context-and-problem-statement: |
+
+  Events get lost when the broker is down.
+
+  * Which mechanism is reliable? Größe: 日本
+
+decision-drivers:
+- &reliability No lost events
+- |
+  Simple operation:
+
+  ```sh
+  make run
+  ```
+
+considered-options:
+- &outbox Transactional outbox
+- &cdc 'Change data capture: "CDC"'
+
+pros-and-cons-of-the-options:
+  outbox:
+    description: A table next to the business data.
+    pros:
+    - *reliability
+    neutral:
+    - Needs a relay
+    cons:
+    - More tables
+  cdc:
+    pros: []
+    cons:
+    - Needs new infrastructure
+
+decision-outcome:
+  chosen-option:
+    link: *outbox
+    justification: |
+      It needs no new infrastructure.
+
+      See [the pattern](https://example.com/outbox).
+  consequences:
+    negative:
+    - More tables
+    positive:
+    - *reliability
+    neutral: []
+  confirmation: Integration tests stop the broker.
+
+more-information: >
+  Revisit
+  next year.
+
+x-adr-instructions:
+  patterns:
+  - Write events in the same transaction.
+  anti-patterns:
+  - Publishing directly to the broker.
+  constraints: Every event has a unique id.
+  agent-guidance: |
+    1. Add the event type.
+    2. Add a test.
+  implementation-references:
+  - <https://example.com/relay>

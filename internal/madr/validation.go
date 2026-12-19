@@ -32,10 +32,14 @@ func Validate(adrs []ADR, p Policy) []Diagnostic {
 	var diags []Diagnostic
 	for _, a := range adrs {
 		included := p.Includes(a.Status)
+		statusPlace, outcome := "frontmatter", "'## Decision Outcome' section"
+		if a.format == FormatYADR {
+			statusPlace, outcome = "metadata", "'decision-outcome'"
+		}
 		switch {
 		case included && a.Status.Class == StatusMissing:
 			diags = append(diags, Diagnostic{Code: "no-status", Severity: Info, Source: a.Source,
-				Message: "ADR has no status in its frontmatter and is included by default"})
+				Message: "ADR has no status in its " + statusPlace + " and is included by default"})
 		case included && a.Status.Class == StatusUnrecognized:
 			reason := "it is an accepted status"
 			if p.IncludeNonAccepted && !p.accepts(a.Status) {
@@ -56,7 +60,7 @@ func Validate(adrs []ADR, p Policy) []Diagnostic {
 		}
 		if included && a.Decision == "" && a.Consequences == "" && a.Confirmation == "" {
 			diags = append(diags, Diagnostic{Code: "empty-decision-outcome", Severity: Warning, Source: a.Source,
-				Message: "ADR has an empty '## Decision Outcome' section"})
+				Message: "ADR has an empty " + outcome})
 		}
 		if included {
 			diags = append(diags, a.Findings...)

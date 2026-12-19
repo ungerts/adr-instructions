@@ -19,6 +19,9 @@ Nothing is written to standard output and no file is modified.
 Without an argument, every ADR in the source directory is validated. With a
 file argument, or "-" for standard input, only that document is validated.
 
+Directories and standard input are read as MADR unless inputFormats or
+--input-format says otherwise; a file argument ending in .yaml or .yml is YADR.
+
 Content diagnostics refer to the sections selected by the view: --view, else
 defaultView, else legacy. Target bindings and instruction files are not read.
 
@@ -27,6 +30,7 @@ overlapping-copilot-instructions) are reported only by generate and check.`,
 		Example: `  adr-instructions validate
   adr-instructions validate --source docs/decisions --fail-on-warnings
   adr-instructions validate docs/decisions/0001.md
+  adr-instructions validate --input-format madr --input-format yadr
   adr-instructions validate --view architecture
   cat docs/decisions/0001.md | adr-instructions validate - --source-name docs/decisions/0001.md`,
 		Args: args(cobra.MaximumNArgs(1)),
@@ -36,6 +40,7 @@ overlapping-copilot-instructions) are reported only by generate and check.`,
 	}
 	o.addRootFlags(cmd)
 	o.addSourceFlags(cmd, true)
+	o.addInputFormatFlag(cmd)
 	o.addSourceNameFlag(cmd)
 	o.addStatusFlags(cmd)
 	o.addFailOnWarningsFlag(cmd)
@@ -71,9 +76,9 @@ func runValidate(cmd *cobra.Command, o *options, a []string) error {
 	var in inputs
 	switch {
 	case readsStdin:
-		in, err = readStdin(cmd.InOrStdin(), sourceName)
+		in, err = readStdin(cmd.InOrStdin(), s, sourceName)
 	case len(a) == 1:
-		in, err = readFileInput(root, a[0])
+		in, err = readFileInput(root, a[0], s, cmd.Flags().Changed("input-format"))
 	default:
 		in, err = readRepository(root, s)
 	}

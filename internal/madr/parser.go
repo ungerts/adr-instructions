@@ -295,7 +295,7 @@ func ParseDocument(source string, content []byte, opts Options) (Document, []Dia
 		}
 	}
 	for id, diags := range doc.content {
-		doc.content[id] = bundleHeadingConflicts(id, diags)
+		doc.content[id] = bundleHeadingConflicts(id, diags, true)
 	}
 
 	// Consequences, consequence-part and Confirmation headings that are not
@@ -396,6 +396,10 @@ func contentFindings(b block, body []byte, source string, line int, core bool) [
 		case h.Level == 3 && !core:
 			diags = append(diags, Diagnostic{Code: "heading-level-conflict", Severity: Warning, Source: source, Line: line,
 				Message: "selected content contains a level-3 heading, which appears at the same level as the generated ADR title headings"})
+		case h.Level <= 2 && !core:
+			// Cannot occur in MADR, where these headings end a section.
+			diags = append(diags, Diagnostic{Code: "heading-level-conflict", Severity: Warning, Source: source, Line: line,
+				Message: fmt.Sprintf("selected content contains a level-%d heading, which appears above the generated ADR title headings", h.Level)})
 		}
 	}
 	if h, ok := b.node.(*ast.HTMLBlock); ok {
@@ -438,8 +442,9 @@ func contentFindings(b block, body []byte, source string, line int, core bool) [
 // section to one finding per heading level, at the first such heading, with
 // the number of headings in the message. In Considered Options and Pros and
 // Cons of the Options, MADR puts one level-3 heading per option, so these
-// are reported as info rather than as a warning.
-func bundleHeadingConflicts(id SectionID, diags []Diagnostic) []Diagnostic {
+// are reported as info rather than as a warning when optionHeadings is set
+// (YADR has structured fields for the options instead).
+func bundleHeadingConflicts(id SectionID, diags []Diagnostic, optionHeadings bool) []Diagnostic {
 	counts := map[string]int{}
 	for _, d := range diags {
 		if d.Code == "heading-level-conflict" {
@@ -458,7 +463,7 @@ func bundleHeadingConflicts(id SectionID, diags []Diagnostic) []Diagnostic {
 		}
 		counts[d.Message] = 0 // report each level once
 		level3 := strings.Contains(d.Message, "level-3")
-		if level3 && (id == SectionProsAndCons || id == SectionConsideredOptions) {
+		if optionHeadings && level3 && (id == SectionProsAndCons || id == SectionConsideredOptions) {
 			d.Severity = Info
 			d.Message += "; MADR uses one '###' heading per option in this section"
 		}

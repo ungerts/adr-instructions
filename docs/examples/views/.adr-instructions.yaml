@@ -53,6 +53,21 @@ views:
       - prosAndCons
       - moreInformation
 
+  # Every supported section. "full" is an ordinary view name, not a built-in.
+  full:
+    description: All supported ADR information
+    includeSections:
+      - confirmation
+      - context
+      - decisionDrivers
+      - consideredOptions
+      - prosAndCons
+      - moreInformation
+      - patterns
+      - antiPatterns
+      - agentGuidance
+      - implementationReferences
+
 customTargets:
   - id: review-context
     path: docs/agent-context/review.md

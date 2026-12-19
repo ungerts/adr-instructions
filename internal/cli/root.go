@@ -41,9 +41,10 @@ func Version() string {
 func NewRootCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "adr-instructions",
-		Short: "Turn MADR architecture decision records into agent instructions",
-		Long: `adr-instructions projects Markdown Architecture Decision Records (MADR) into
-concise, deterministic architecture instructions for AI coding agents.
+		Short: "Turn architecture decision records (MADR, YADR) into agent instructions",
+		Long: `adr-instructions projects Architecture Decision Records in Markdown (MADR) or
+YAML (YADR) into concise, deterministic architecture instructions for AI
+coding agents.
 
 ADRs are the single source of truth. The generated instructions are a
 structural projection of each decision's title, status, Decision Outcome,

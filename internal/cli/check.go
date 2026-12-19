@@ -47,6 +47,7 @@ sections, files without a managed section and other failures.`,
 	}
 	o.addRootFlags(cmd)
 	o.addSourceFlags(cmd, false)
+	o.addInputFormatFlag(cmd)
 	o.addTargetFlags(cmd)
 	cmd.Flags().StringVar(&o.output, "output", "", "instruction file to check for a single target")
 	cmd.Flags().StringVar(&o.format, "format", "text", "report format: text (standard error) or json (standard output)")

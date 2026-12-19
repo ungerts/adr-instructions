@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -34,10 +35,32 @@ const DefaultSource = "docs/decisions"
 // configured or command-line exclude list replaces it.
 var DefaultExclude = []string{"**/index.md", "**/README.md", "**/readme.md", "**/template.md", "**/*-template.md"}
 
+// DefaultExcludeYADR lists the additional default excludes when YADR input is
+// enabled: YADR templates and this tool's own configuration file.
+var DefaultExcludeYADR = []string{
+	"**/template.yaml", "**/template.yml", "**/*-template.yaml", "**/*-template.yml",
+	"**/yadr-template-*.yaml", "**/yadr-template-*.yml", "**/" + DefaultFileName,
+}
+
+// DefaultPatterns returns the default include and exclude patterns for the
+// enabled input formats.
+func DefaultPatterns(formats []madr.Format) (include, exclude []string) {
+	if slices.Contains(formats, madr.FormatMADR) {
+		include = append(include, "**/*.md")
+	}
+	exclude = append(exclude, DefaultExclude...)
+	if slices.Contains(formats, madr.FormatYADR) {
+		include = append(include, "**/*.yaml", "**/*.yml")
+		exclude = append(exclude, DefaultExcludeYADR...)
+	}
+	return include, exclude
+}
+
 // File mirrors the configuration file. Pointer and nil-slice fields
 // distinguish absent keys from explicit values.
 type File struct {
 	Source                   *string               `yaml:"source"`
+	InputFormats             []string              `yaml:"inputFormats"`
 	Targets                  []string              `yaml:"targets"`
 	AcceptedStatuses         []string              `yaml:"acceptedStatuses"`
 	Include                  []string              `yaml:"include"`
@@ -132,8 +155,10 @@ type Settings struct {
 	Source           string
 	Targets          []string
 	AcceptedStatuses []string
-	Include          []string
-	Exclude          []string
+	// InputFormats lists the enabled input formats in canonical order.
+	InputFormats []madr.Format
+	Include      []string
+	Exclude      []string
 	// ExcludeMissingStatus excludes ADRs without a status (missingStatus:
 	// exclude) instead of including them.
 	ExcludeMissingStatus     bool
@@ -159,12 +184,15 @@ type Settings struct {
 
 // Defaults returns the built-in settings.
 func Defaults() Settings {
+	formats := []madr.Format{madr.FormatMADR}
+	include, exclude := DefaultPatterns(formats)
 	return Settings{
 		Source:           DefaultSource,
 		Targets:          []string{instructions.DefaultTargetID},
 		AcceptedStatuses: append([]string(nil), madr.DefaultAcceptedStatuses...),
-		Include:          []string{"**/*.md"},
-		Exclude:          append([]string(nil), DefaultExclude...),
+		InputFormats:     formats,
+		Include:          include,
+		Exclude:          exclude,
 		WriteMode:        instructions.ManagedSection,
 	}
 }
@@ -220,6 +248,11 @@ func (f File) validate() error {
 		}
 		if *f.Source == "-" {
 			return fmt.Errorf("source: '-' (standard input) is only supported as a command-line argument")
+		}
+	}
+	if f.InputFormats != nil {
+		if _, err := ParseInputFormats(f.InputFormats); err != nil {
+			return fmt.Errorf("inputFormats: %w", err)
 		}
 	}
 	if err := instructions.ValidateCustomTargets(f.customTargets()); err != nil {
@@ -408,12 +441,10 @@ func (f File) Resolve() Settings {
 	if f.AcceptedStatuses != nil {
 		s.AcceptedStatuses = f.AcceptedStatuses
 	}
-	if f.Include != nil {
-		s.Include = f.Include
+	if f.InputFormats != nil {
+		s.InputFormats, _ = ParseInputFormats(f.InputFormats) // validated by Parse
 	}
-	if f.Exclude != nil {
-		s.Exclude = f.Exclude
-	}
+	s.Include, s.Exclude = f.patterns(s.InputFormats)
 	if f.MissingStatus != nil {
 		s.ExcludeMissingStatus, _ = ParseMissingStatus(*f.MissingStatus) // validated by Parse
 	}
@@ -439,6 +470,53 @@ func (f File) Resolve() Settings {
 		s.TargetViews = f.TargetViews
 	}
 	return s
+}
+
+// patterns returns the configured include and exclude patterns, or the
+// defaults for formats where they are not configured.
+func (f File) patterns(formats []madr.Format) (include, exclude []string) {
+	include, exclude = DefaultPatterns(formats)
+	if f.Include != nil {
+		include = f.Include
+	}
+	if f.Exclude != nil {
+		exclude = f.Exclude
+	}
+	return include, exclude
+}
+
+// OverrideInputFormats replaces the enabled input formats of settings that
+// were resolved from f. Default include and exclude patterns follow the new
+// formats; configured patterns are kept.
+func (f File) OverrideInputFormats(s *Settings, formats []madr.Format) {
+	s.InputFormats = formats
+	s.Include, s.Exclude = f.patterns(formats)
+}
+
+// ParseInputFormats validates a list of input formats and returns it in
+// canonical order.
+func ParseInputFormats(names []string) ([]madr.Format, error) {
+	if len(names) == 0 {
+		return nil, fmt.Errorf("must not be empty")
+	}
+	var given []madr.Format
+	for _, name := range names {
+		format, err := madr.ParseFormat(name)
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(given, format) {
+			return nil, fmt.Errorf("format %q is listed more than once", name)
+		}
+		given = append(given, format)
+	}
+	var formats []madr.Format
+	for _, format := range madr.Formats {
+		if slices.Contains(given, format) {
+			formats = append(formats, format)
+		}
+	}
+	return formats, nil
 }
 
 func setBool(dst *bool, v *bool) {

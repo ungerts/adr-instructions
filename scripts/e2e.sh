@@ -142,4 +142,23 @@ expect_code 1 "$bin" generate --output - --view review --compat maven
 [ "$(cksum < "$adr")" = "$adr_sum" ] || fail "source ADR modified"
 pass "targets with different views"
 
+# YADR input and YAML output.
+cd "$work"
+cp -R "$here/docs/examples/yadr" yadr
+cd yadr
+yadr=docs/decisions/0001-use-outbox.yaml
+yadr_sum="$(cksum < "$yadr")"
+"$bin" extract "$yadr" --view full --format yaml > full.yaml
+grep -q '^title: "Use a `transactional` outbox"$' full.yaml || fail "YADR to YAML"
+"$bin" extract "$yadr" --view full --format json | jq -e '.selectedSections | length == 13' >/dev/null || fail "full view"
+cat "$yadr" | "$bin" extract - --source-name "$yadr" --view full --format yaml | cmp -s - full.yaml || fail "YADR stdin"
+expect_code 2 "$bin" check --target agents-md
+"$bin" generate --target agents-md 2>/dev/null
+expect_code 0 "$bin" check --target agents-md
+expect_code 1 "$bin" check --target agents-md --compat maven
+cp "$fixture" docs/decisions/0002-use-postgresql.md
+"$bin" generate --output - --input-format madr --input-format yadr --format json | jq -e '[.decisions[].source] == ["docs/decisions/0001-use-outbox.yaml","docs/decisions/0002-use-postgresql.md"]' >/dev/null || fail "mixed collection"
+[ "$(cksum < "$yadr")" = "$yadr_sum" ] || fail "source YADR modified"
+pass "YADR input and YAML output"
+
 echo "All end-to-end checks passed."

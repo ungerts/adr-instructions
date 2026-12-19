@@ -1,8 +1,9 @@
 # adr-instructions
 
-`adr-instructions` is a command-line tool that turns Markdown Architecture
-Decision Records ([MADR](https://adr.github.io/madr/)) into concise,
-deterministic architecture instructions for AI coding agents.
+`adr-instructions` is a command-line tool that turns Architecture Decision
+Records in Markdown ([MADR](https://adr.github.io/madr/)) or YAML
+([YADR](https://github.com/adr/yadr)) into concise, deterministic architecture
+instructions for AI coding agents.
 
 > Architecture Decision Records are the single source of truth for
 > architectural decisions. Agent instructions are deterministic projections of
@@ -36,11 +37,14 @@ verification tools.
 - [Installation](#installation)
 - [Quick start](#quick-start)
 - [Commands](#commands)
+- [Input formats](#input-formats)
 - [Supported MADR format](#supported-madr-format)
+- [Supported YADR format](#supported-yadr-format)
 - [Status handling](#status-handling)
 - [Validation and diagnostics](#validation-and-diagnostics)
 - [Generated Markdown](#generated-markdown)
 - [JSON output](#json-output)
+- [YAML output](#yaml-output)
 - [Views](#views)
 - [Targets](#targets)
 - [Managed sections](#managed-sections)
@@ -68,8 +72,12 @@ thresholds. Differences are listed in
 
 - Deterministic, reproducible output: identical input bytes, source metadata
   and configuration produce identical output.
-- Structural projection only. Selected MADR sections are copied verbatim. There
-  is no summarisation, paraphrasing, translation or inference.
+- Structural projection only. Selected MADR sections are copied verbatim, and
+  YADR values are copied as decoded by YAML. There is no summarisation,
+  paraphrasing, translation or inference.
+- Independent concerns: input formats define how decisions are captured, views
+  what is projected, output formats how it is represented, and targets where it
+  is delivered.
 - Offline: no network access, no telemetry, no language model, no API calls.
 - First-class Unix pipelines: results go to stdout and diagnostics to stderr.
   `-` means standard input.
@@ -80,7 +88,7 @@ thresholds. Differences are listed in
 
 ```mermaid
 flowchart TB
-    adrs["MADR documents<br/>docs/decisions/*.md<br/>single source of truth"]
+    adrs["MADR and YADR documents<br/>docs/decisions<br/>single source of truth"]
 
     subgraph model["Canonical model"]
         doc["Canonical ADR model<br/>parsed and validated once"]
@@ -95,7 +103,7 @@ flowchart TB
     subgraph delivery["Targets and streams: where it is delivered"]
         claude["CLAUDE.md"]
         reviewmd["review.md"]
-        stdout["JSON / stdout"]
+        stdout["Markdown / JSON / YAML on stdout"]
     end
 
     adrs --> doc
@@ -156,21 +164,21 @@ adr-instructions check --target agents-md --target claude-code
 
 | Command | Reads | Writes stdout | Modifies files |
 |---|---|---|---|
-| `extract <file\|->` | one ADR file or stdin | projection (Markdown or JSON) | never |
+| `extract <file\|->` | one ADR file or stdin | projection (Markdown, JSON or YAML) | never |
 | `validate [file\|-]` | ADR directory, one file, or stdin | nothing (diagnostics on stderr) | never |
 | `generate` | ADR directory or stdin (`--source -`) | dry-run report only | instruction files (not with `--dry-run` or `--output -`) |
-| `generate --output -` | ADR directory or stdin | canonical instructions (Markdown or JSON) | never |
+| `generate --output -` | ADR directory or stdin | canonical instructions (Markdown, JSON or YAML) | never |
 | `check` | ADR directory and instruction files | JSON report with `--format json`, otherwise nothing (report on stderr) | never |
 
 How they differ:
 
 - **`extract`** projects one document. It is read-only, prints to stdout and
   applies status filtering. An excluded ADR gives empty output (Markdown) or
-  `null` (JSON) with exit code 0.
+  `null` (JSON and YAML) with exit code 0.
 - **`generate`** writes the configured instruction files. It replaces only the
   managed section and skips files whose content would not change.
-- **`generate --output -`** prints the canonical instruction body (or a JSON
-  collection) to stdout. It does not read, create or modify any file other than
+- **`generate --output -`** prints the canonical instruction body (or a JSON or
+  YAML collection) to stdout. It does not read, create or modify any file other than
   the ADRs it reads. It emits no markers or target headers and ignores
   configured targets. `--target`, `--dry-run`, `--write-mode`,
   `--initialize-managed-section` and `--overwrite-existing-file` are rejected
@@ -189,7 +197,9 @@ Global flag: `--diagnostics-format text|json|github` selects the diagnostics
 format on stderr (see [Validation and diagnostics](#validation-and-diagnostics)).
 
 `extract`, `generate`, `check` and `validate` accept `--view <id>` to select
-which ADR sections are delivered (see [Views](#views)).
+which ADR sections are delivered (see [Views](#views)), and
+`--input-format madr|yadr` to select how ADRs are parsed (see
+[Input formats](#input-formats)). `--format` selects the output format.
 
 `--help` on every command lists its flags and examples. Shell completion
 scripts are available with `adr-instructions completion <shell>`.
@@ -211,6 +221,14 @@ git show HEAD:docs/decisions/0001.md \
 adr-instructions extract docs/decisions/0001.md \
   --format json \
   | jq '.decision'
+
+# YAML output, from either input format
+adr-instructions extract docs/decisions/0001.md --format yaml
+adr-instructions extract docs/decisions/0002.yaml --view implementation --format yaml
+adr-instructions generate --output - --format yaml
+
+# YADR from stdin
+cat docs/decisions/0002.yaml | adr-instructions extract - --input-format yadr
 
 # Source metadata for stdin
 cat docs/decisions/0001.md \
@@ -259,6 +277,38 @@ adr-instructions generate --dry-run
 adr-instructions extract docs/decisions/0001.md --view implementation
 adr-instructions generate --output - --view review --format json | jq '.decisions[]'
 adr-instructions validate --view architecture
+```
+
+## Input formats
+
+| Format | Documents | Files |
+|---|---|---|
+| `madr` (default) | [MADR](#supported-madr-format), Markdown | `*.md` |
+| `yadr` | [YADR](#supported-yadr-format), YAML | `*.yaml`, `*.yml` |
+
+Both formats are parsed into the same canonical model. Status handling, views,
+validation, targets and managed sections work the same for both. `inputFormats`
+in the configuration enables formats; `--input-format` (repeatable) replaces
+that list.
+
+| Input | Format |
+|---|---|
+| directory, one format enabled | that format for every selected file |
+| directory, both enabled | `.yaml` and `.yml` (any case) are YADR, all other files MADR |
+| file argument | `--input-format` if given, else by extension as above |
+| standard input | the only enabled format; with both enabled, `--input-format` is required |
+
+- Only `madr` is enabled by default, so YAML files in an ADR directory are not
+  read unless YADR is enabled. The default `include` and `exclude` patterns
+  follow the enabled formats (see [Configuration](#configuration)). Configured
+  patterns are used as they are: with `include: ["**/*.md"]`, add
+  `"**/*.yaml"` when you enable YADR.
+- The format is never guessed from the content or from `--source-name`.
+- In a mixed collection, ADRs are ordered by path, whatever their format.
+
+```yaml
+# .adr-instructions.yaml of a mixed collection
+inputFormats: [madr, yadr]
 ```
 
 ## Supported MADR format
@@ -385,10 +435,97 @@ Parsing rules:
 - Frontmatter starts only when the first line is `---` and ends at the next `---`
   or `...` line. It is parsed as YAML. Extra properties are ignored.
 
+## Supported YADR format
+
+YADR is the YAML port of MADR. The implementation follows the templates, JSON
+schema and examples of [adr/yadr](https://github.com/adr/yadr) at revision
+`9f50bb90bc51` (2026-05-18, after release 0.1.0):
+
+```yaml
+metadata:
+  status: accepted
+  date: 2026-01-01
+  decision-makers: Architecture Team
+
+title: Use a transactional outbox
+
+considered-options:
+- &outbox Transactional outbox
+- &cdc Change data capture
+
+decision-outcome:
+  chosen-option:
+    link: *outbox
+    justification: It needs no new infrastructure.
+  consequences:
+    positive:
+    - No lost events
+    negative:
+    - More tables
+  confirmation: Integration tests stop the broker.
+
+x-adr-instructions:            # extension of this tool, not part of YADR
+  constraints:
+  - Every event has a unique id.
+```
+
+| YADR field | Canonical section or field | Projected text |
+|---|---|---|
+| `title` (required) | title | as written, one line |
+| `metadata.status`, `.date`, `.decision-makers` | status, date, decision makers | as written; `decision-makers` may be a text or a list. Other metadata (also `consulted` and `informed`) is ignored, as in MADR frontmatter |
+| `context-and-problem-statement` | `context` | as written |
+| `decision-drivers`, `considered-options` | `decisionDrivers`, `consideredOptions` | bullet list |
+| `decision-outcome` (required) `.chosen-option` | `decision` | `Chosen option: <link>`, then `justification` as a separate paragraph |
+| `decision-outcome.consequences` | `consequences` | `positive` (or `good`), `neutral`, `negative` (or `bad`), in this order, as bullet lists under `##### Positive Consequences`, `##### Neutral Consequences`, `##### Negative Consequences` |
+| `decision-outcome.confirmation` or `confirmation` | `confirmation` | as written |
+| `pros-and-cons-of-the-options` | `prosAndCons` | per option, in source order: `##### <option>`, `description`, and bullet lists under `###### Pros`, `###### Neutral`, `###### Cons` |
+| `more-information` | `moreInformation` | as written |
+| `x-adr-instructions.patterns`, `.anti-patterns`, `.constraints`, `.agent-guidance`, `.implementation-references` | the [extension sections](#section-identifiers) | a text as written, or a list as bullet list |
+
+Mapping rules:
+
+- Text is copied after YAML decoding. Line endings become LF and blank lines at
+  the start and end are removed. The generated headings, `- ` markers,
+  indentation of continuation lines and `Chosen option: ` are the only
+  additions. YAML comments, quoting and key order are not preserved.
+- If an option key in `pros-and-cons-of-the-options` is the anchor name of an
+  entry in `considered-options`, as in the upstream template, the heading shows
+  the title of that option; otherwise it shows the key.
+- Aliases (`*outbox`) are resolved if they refer to a scalar value. Text that
+  only looks like an alias, such as `"*outbox"` or `YAML (*yaml)`, is plain text
+  and copied unchanged. A document may use at most 1000 aliases that expand to
+  at most 1 MiB. Aliases to lists or mappings, cyclic aliases and merge keys
+  (`<<`) are rejected.
+- `x-adr-instructions` is this tool's own key for its extension sections. The
+  upstream schema permits additional keys but does not define this one.
+- `sections` in the configuration names Markdown headings and does not affect
+  YADR.
+
+Validation rules:
+
+- The upstream schema, templates and examples disagree in places. This tool
+  accepts every form they use: `good`/`bad` as well as `positive`/`negative`,
+  `confirmation` at either position, and missing `neutral`, `consequences` or
+  `decision-drivers`. Using both names of a field is an error.
+- Only `title` and `decision-outcome` are required, like the H1 and
+  `## Decision Outcome` in MADR. This is not a schema validation; run a JSON
+  schema validator for full conformance.
+- Absent fields, `null` and empty lists are equivalent in the projection. Where
+  text is expected, numbers, booleans and dates are accepted as written.
+- A file holds exactly one ADR. Duplicate keys, custom tags, control characters
+  and multiple YAML documents are errors.
+- Unknown fields are reported (`unknown-field`) and not projected, except under
+  `metadata`, where they are ignored.
+
+The other templates in the upstream repository (Y-Statements, Nygard) are not
+supported. A complete example is in [`docs/examples/yadr`](docs/examples/yadr).
+
 ## Status handling
 
 The status is read only from the frontmatter `status` key (case-insensitive key
-match). It is never inferred from the title, file name or prose.
+match), or from `metadata.status` in YADR. YADR's `decided` is not a MADR
+keyword and therefore unrecognised; to include such ADRs, configure
+`acceptedStatuses: [accepted, decided]`. It is never inferred from the title, file name or prose.
 
 Classification: the value is trimmed and lower-cased, and its first word
 (delimited by whitespace or `,;:()`) is compared with the MADR keywords.
@@ -444,19 +581,24 @@ text.
 |---|---|---|
 | `invalid-utf8` | error | document is not valid UTF-8 |
 | `malformed-frontmatter` | error | unclosed frontmatter, invalid YAML, a non-mapping document, a non-scalar or duplicated `status` or `date`, `decision-makers` that is not a scalar or a list of scalars |
-| `missing-h1` | error | no H1 title (also for empty input) |
-| `empty-h1` | error | H1 without text |
-| `missing-decision-outcome` | error | no `## Decision Outcome` |
+| `malformed-yadr` | error | YADR: invalid YAML, not a mapping, more than one document, duplicate or non-scalar keys, merge keys, aliases that do not refer to a scalar, too many aliases |
+| `invalid-field` | error | YADR: a field has the wrong type, an unsupported tag, control characters, or several lines where one is required |
+| `conflicting-fields` | error | YADR: both names of a field are used, for example `good` and `positive` |
+| `unclosed-block` | error | YADR: a text leaves a code fence or HTML block open, which would hide the generated content after it |
+| `missing-h1` | error | no H1 title (also for empty input), or no `title` in YADR |
+| `empty-h1` | error | H1 or YADR `title` without text |
+| `missing-decision-outcome` | error | no `## Decision Outcome`, or no `decision-outcome` in YADR |
 | `duplicate-decision-outcome` | error | more than one `## Decision Outcome` (ambiguous) |
 | `duplicate-subsection` | error | more than one `### Consequences`, `### Confirmation` or consequence part of the same name in Decision Outcome |
 | `duplicate-section` | error | an additional section selected by the view occurs more than once (ambiguous); not reported for unselected sections |
 | `managed-marker-in-content` | error | content selected by the view contains a managed-section marker |
 | `empty-decision-outcome` | warning | included ADR whose Decision Outcome, Consequences and Confirmation are all empty |
 | `relative-link` | warning | selected content of an included ADR contains a relative link or image, which is copied unchanged |
-| `heading-level-conflict` | warning (info for `###` in `consideredOptions` and `prosAndCons`) | selected content of an included ADR contains a top-level `####` heading, or a `###` heading in a selected additional section; one finding per section and level |
+| `heading-level-conflict` | warning (info for `###` in `consideredOptions` and `prosAndCons`) | selected content of an included ADR contains a top-level `####` heading, or a `###` heading in a selected additional section; for YADR, any heading of level 1–4 in a text; one finding per section and level |
 | `tool-directive-in-content` | warning | selected content of an included ADR contains an HTML-comment directive of a Markdown tool that applies beyond the comment (`markdownlint-disable-file`, `markdownlint-disable`/`-enable`, `-capture`/`-restore`, `-configure-file`, `prettier-ignore-start`/`-end`); copied unchanged, it would affect the rest of the generated file |
 | `misplaced-subsection` | warning | included ADR has a `Consequences`, consequence-part or `Confirmation` heading that is not a `###` inside Decision Outcome |
 | `unknown-subsection` | warning | included ADR has a `###` subsection of Decision Outcome that is neither Consequences, a consequence part nor Confirmation, and `sections.decisionOutcomeSubsections` is `ignore`; its content is not projected |
+| `unknown-field` | warning | included YADR has a field that is not recognised, for example a misspelled one; its content is not projected |
 | `unknown-status` | warning | unrecognised status, excluded |
 | `qualified-status` | info | status keyword preceded by `partially` or `partly`; classified by the keyword |
 | `placeholder-title` | warning | included ADR whose H1 title is a template placeholder such as `{short title}`, usually a MADR template that is not excluded |
@@ -464,7 +606,7 @@ text.
 | `duplicate-title` | warning | several ADRs share a title (case-insensitive) |
 | `line-threshold-exceeded` | warning | generated content exceeds a target's line threshold (`generate`, `check`) |
 | `no-status` | info | included ADR without status. With more than five, the `text` and `github` formats report one summary instead; `json` keeps one entry per file |
-| `missing-chosen-option` | info | Decision Outcome of an included ADR does not start with a chosen-option prefix |
+| `missing-chosen-option` | info | Decision Outcome of an included ADR does not start with a chosen-option prefix, or `chosen-option.link` is missing in YADR |
 | `custom-status` | info | unrecognised status included through `acceptedStatuses` or `--include-non-accepted` |
 | `status-excluded` | info | `extract` only: the ADR is excluded by its status |
 | `overlapping-copilot-instructions` | info | `github-copilot` and `agents-md` are both configured (`generate`, `check`) |
@@ -603,6 +745,36 @@ Database integration tests verify persistence behavior.
 - With a named view, each decision additionally carries `view`,
   `selectedSections` and `sections` (see [Views](#views)). The legacy view
   produces exactly the format above.
+
+## YAML output
+
+`--format yaml` is available wherever `--format json` prints a projection:
+`extract` and `generate --output -`. It is derived from the JSON output, so it
+has the same fields, values, order and empty results (`null` for an excluded
+ADR, `decisions: []` for an empty collection):
+
+```yaml
+title: "Use PostgreSQL"
+status: "accepted"
+source: "docs/decisions/0001.md"
+date: "2026-01-01"
+decisionMakers:
+  - "Architecture Team"
+decision: "Chosen option: PostgreSQL."
+consequences: |-
+  - Database migrations must be version controlled.
+  - Backups are tested.
+confirmation: ""
+```
+
+- One-line strings are double-quoted, so no YAML parser reads `no` or a date as
+  another type. Multi-line strings are literal blocks, or double-quoted when a
+  literal block could not represent them exactly.
+- YAML output is a serialization of the **projection**. It is not a YADR
+  document and cannot be read back as input; this tool does not convert between
+  MADR and YADR.
+- Generated instruction files are always Markdown, and the report of
+  `check --format json` has no YAML variant.
 
 ## Views
 
@@ -747,6 +919,28 @@ A complete example is in
   allowed, and so are unused view definitions.
 - There is no inheritance, expression language or template language.
 
+### Complete projections
+
+A view that lists every section delivers all supported ADR information. Both
+[example configurations](docs/examples) define one named `full`; the name is
+ordinary and not reserved:
+
+```yaml
+views:
+  full:
+    description: All supported ADR information
+    includeSections: [confirmation, context, decisionDrivers, consideredOptions, prosAndCons, moreInformation, patterns, antiPatterns, agentGuidance, implementationReferences]
+```
+
+```sh
+adr-instructions extract decision.md --view full --format yaml
+adr-instructions extract decision.yaml --view full --format yaml
+```
+
+Complete refers to the metadata and sections documented here. Comments, unknown
+fields and sections, ignored metadata and the original formatting are not part
+of it.
+
 ### Selecting a view
 
 The view is resolved in this order:
@@ -838,7 +1032,7 @@ value, which describes the nesting more precisely.
 
 ### JSON of a named view
 
-The fields of the legacy JSON stay, and `view`, `selectedSections` and
+`--format yaml` prints the same data as YAML. The fields of the legacy JSON stay, and `view`, `selectedSections` and
 `sections` are added:
 
 ```json
@@ -997,8 +1191,9 @@ generated marker is protected unless `--overwrite-existing-file` is given.
   `extract` and `validate`, and `--source -` of `generate` and `validate`.
   `--output -` means standard output. Standard input is never read implicitly.
   `extract` with no argument is a usage error and does not block.
-- One stdin stream is one MADR document, read until EOF. Concatenated
-  documents are not split. No temporary files are created.
+- One stdin stream is one ADR document, read until EOF. Concatenated
+  documents are not split, and several YAML documents in one YADR stream are
+  rejected. No temporary files are created.
 - `--source-name` sets the source identifier for stdin (default `stdin`). It
   is metadata only and never used to access the filesystem. It must be
   non-empty, without surrounding whitespace or control characters, and is
@@ -1028,6 +1223,9 @@ choose another file. An explicitly named file must exist.
 
 ```yaml
 source: docs/decisions
+
+# madr, yadr or both (see Input formats)
+inputFormats: [madr]
 
 targets:
   - agents-md
@@ -1079,9 +1277,10 @@ targetViews: {}
 | Key | Flag | Default |
 |---|---|---|
 | `source` | `--source` | `docs/decisions` |
+| `inputFormats` | `--input-format` (repeatable) | `[madr]` |
 | `targets` | `--target` (repeatable) | `[github-copilot]` |
 | `acceptedStatuses` | `--accepted-status` (repeatable) | `[accepted]` |
-| `include` | `--include` (repeatable) | `["**/*.md"]` |
+| `include` | `--include` (repeatable) | `["**/*.md"]`; `["**/*.yaml", "**/*.yml"]` for YADR; all three for both |
 | `exclude` | `--exclude` (repeatable) | `["**/index.md", "**/README.md", "**/readme.md", "**/template.md", "**/*-template.md"]` |
 | `missingStatus` | `--missing-status` (`include` or `exclude`) | `include` |
 | `includeNonAccepted` | `--include-non-accepted` | `false` |
@@ -1144,6 +1343,10 @@ contain the word, such as `0039-use-a-template-engine.md`, are not excluded.
 A configured `exclude` list or `--exclude` replaces the default list; use
 `exclude: []` to exclude nothing.
 
+When YADR is enabled, the default list also contains `template`, `*-template`
+and `yadr-template-*` files with the extensions `.yaml` and `.yml`, and
+`.adr-instructions.yaml`.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -1203,7 +1406,10 @@ validation fails before the comparison, no report is written.
 
 - Markdown, YAML, configuration, paths and stdin are treated as untrusted data.
   ADR content is never executed or interpreted as instructions.
-- YAML is parsed into a node tree. Aliases are not expanded into values.
+- YAML is parsed into a node tree. In MADR frontmatter, aliases are not
+  expanded into values. In YADR, only aliases to scalars are resolved, with
+  fixed limits (see [Supported YADR format](#supported-yadr-format)). No schema
+  is ever fetched.
 - Discovery never follows symbolic links. Matching links and special files
   (pipes, devices) are skipped with an info diagnostic, and a symlinked source
   directory is rejected. Only regular files are read, and they are checked
@@ -1226,7 +1432,8 @@ environment-dependent text or locale- or terminal-dependent formatting. It
 always uses LF line endings and UTF-8. ADR order is by source-relative path,
 never by filesystem enumeration order. Diagnostics have a stable order.
 Named views render sections in the resolved selection order, and JSON
-`sections` keep that order; nothing depends on map iteration order.
+`sections` keep that order; nothing depends on map iteration order. YAML output
+is derived from the JSON output with a fixed style.
 
 ## Compatibility with the Maven plugin
 
@@ -1268,6 +1475,10 @@ The plugin does not know MADR 2.x consequence parts. With `--compat maven`
 they are not recognised unless `sections.consequenceParts` is configured
 explicitly, so the projection stays the plugin's.
 
+The plugin reads only MADR. `--compat maven` together with YADR input (an
+enabled `yadr` format for a directory, or a YADR file or stream) is a usage
+error, and no compatibility is claimed for YADR.
+
 Named views are not part of the Maven plugin's format. `--compat maven` (or
 `compatibility: maven`) works only with the legacy view: if the effective view
 of any selected target, or of `extract`, `validate` or `generate --output -`,
@@ -1292,6 +1503,11 @@ by both tools as far as the plugin preserves them.
 - Views cannot detect constraints written in arbitrary prose; only the
   sections listed in [Views](#views) are recognised.
 - `misplaced-subsection` messages describe the legacy projection.
+- YADR support covers the MADR port only, not the upstream Y-Statement and
+  Nygard templates. References between texts are not resolved, such as a
+  Markdown link definition in another field.
+- In YADR, the line of a diagnostic is exact for literal blocks (`|`); for other
+  styles it is the first line of the value.
 - Inputs are buffered completely (16 MiB limit per document).
 - Symbolic links are never followed during discovery, even inside the
   repository.
@@ -1313,9 +1529,11 @@ go test -race ./...                 # needs cgo (a C compiler) on Windows
 go test -cover ./...
 go test ./internal/instructions -update   # regenerate golden files
 go test ./internal/cli -run Corpus -update # regenerate corpus golden files
-go test ./internal/madr -fuzz FuzzParse -fuzztime 30s
+go test ./internal/madr -fuzz 'FuzzParse$' -fuzztime 30s
+go test ./internal/madr -fuzz FuzzParseYADR -fuzztime 30s
 go test ./internal/instructions -fuzz FuzzApply -fuzztime 30s
 go test ./internal/instructions -fuzz FuzzViewProjection -fuzztime 30s
+go test ./internal/instructions -fuzz FuzzYAMLString -fuzztime 30s
 bash scripts/e2e.sh ./adr-instructions    # end-to-end shell pipelines (needs jq)
 bash scripts/corpus.sh ./adr-instructions /path/to/clone[@docs/decisions]  # diagnostics statistics of real repositories
 goreleaser check                          # validate .goreleaser.yaml
@@ -1325,15 +1543,24 @@ Layout:
 
 ```text
 cmd/adr-instructions   entry point (exit code mapping only)
-internal/madr          MADR parsing, section model, status, validation (no I/O)
-internal/instructions  views and projection, Markdown/JSON rendering, targets, managed sections, diff (no I/O)
+internal/madr          MADR and YADR parsing, canonical section model, status, validation (no I/O)
+internal/instructions  views and projection, Markdown/JSON/YAML rendering, targets, managed sections, diff (no I/O)
 internal/repository    discovery, globbing, safe reads, atomic writes, path checks
 internal/config        configuration file, defaults, validation
 internal/cli           Cobra commands, flag resolution, streams, exit codes
 testdata               fixtures, including adapted reference fixtures
 testdata/corpus        self-written ADR collections modelled on real repositories, with golden output
+testdata/yadr          upstream YADR documents (unmodified) and equivalent MADR/YADR fixtures
 docs/examples/views    example ADR and configuration with views
+docs/examples/yadr     example YADR and configuration
 ```
+
+Design notes on the two input formats: `internal/madr` holds the canonical
+model and one parser per format, because MADR and YADR share the same
+information model; only the concrete syntax differs. Sections are Markdown text
+in the JSON contract, so the YADR parser composes lists and headings once, and
+views and renderers need no knowledge of the input format. YAML output is
+converted from the JSON bytes so that the two cannot diverge.
 
 Release versions are injected with
 `-ldflags "-X github.com/ungerts/adr-instructions/internal/cli.version=<version>"`.
@@ -1344,4 +1571,6 @@ Local builds report `dev`.
 
 Apache License 2.0, see [LICENSE](LICENSE). The fixtures in `testdata/reference`
 are copied from adr-instructions-maven-plugin (Apache-2.0). See
-[testdata/reference/NOTICE.md](testdata/reference/NOTICE.md).
+[testdata/reference/NOTICE.md](testdata/reference/NOTICE.md). The files in
+`testdata/yadr/upstream` are copied from adr/yadr (MIT OR CC0-1.0). See
+[testdata/yadr/upstream/NOTICE.md](testdata/yadr/upstream/NOTICE.md).

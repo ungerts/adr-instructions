@@ -14,20 +14,27 @@ func newExtractCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "extract <file | ->",
 		Short: "Print the agent-relevant projection of one ADR",
-		Long: `Extract reads one MADR document and prints its projection (title, source,
-Decision Outcome, Consequences and Confirmation) to standard output.
+		Long: `Extract reads one ADR and prints its projection (title, source, Decision
+Outcome, Consequences and Confirmation) to standard output.
 Diagnostics go to standard error. Files are never modified.
 
 Use "-" to read the document from standard input; --source-name then sets the
 source identifier (default "stdin"). An ADR excluded by its status produces
-empty Markdown output or JSON null, an informational diagnostic and exit
+empty Markdown output or JSON/YAML null, an informational diagnostic and exit
 code 0.
+
+A .yaml or .yml file is read as YADR, any other file as MADR; standard input
+is MADR unless configured otherwise. --input-format overrides this. --format
+selects the output format only: YAML output has the same fields as JSON and is
+not a YADR document.
 
 --view selects the sections to print (default: defaultView from the
 configuration, else legacy). Request a compact view first and a more
 comprehensive one when more rationale is needed; both come from the same ADR.`,
 		Example: `  adr-instructions extract docs/decisions/0001-use-postgresql.md
   adr-instructions extract docs/decisions/0001.md --format json | jq '.decision'
+  adr-instructions extract docs/decisions/0002.yaml --format yaml
+  cat docs/decisions/0002.yaml | adr-instructions extract - --input-format yadr
   adr-instructions extract docs/decisions/0001.md --view implementation
   adr-instructions extract docs/decisions/0001.md --view review --format json
   git show HEAD:docs/decisions/0001.md | adr-instructions extract - --view review --source-name docs/decisions/0001.md
@@ -41,6 +48,7 @@ comprehensive one when more rationale is needed; both come from the same ADR.`,
 	o.addRootFlags(cmd)
 	o.addSourceNameFlag(cmd)
 	o.addStatusFlags(cmd)
+	o.addInputFormatFlag(cmd)
 	o.addFormatFlag(cmd)
 	o.addRenderFlags(cmd)
 	o.addViewFlag(cmd)
@@ -74,9 +82,9 @@ func runExtract(cmd *cobra.Command, o *options, arg string) error {
 
 	var in inputs
 	if readsStdin {
-		in, err = readStdin(cmd.InOrStdin(), sourceName)
+		in, err = readStdin(cmd.InOrStdin(), s, sourceName)
 	} else {
-		in, err = readFileInput(root, arg)
+		in, err = readFileInput(root, arg, s, cmd.Flags().Changed("input-format"))
 	}
 	if err != nil {
 		return err
@@ -102,8 +110,8 @@ func runExtract(cmd *cobra.Command, o *options, arg string) error {
 	}
 
 	var out []byte
-	if o.format == "json" {
-		out, err = instructions.ViewDecisionJSONBytes(adr, view)
+	if o.format != "markdown" {
+		out, err = o.structuredOutput(instructions.ViewDecisionJSONBytes(adr, view))
 		if err != nil {
 			return err
 		}

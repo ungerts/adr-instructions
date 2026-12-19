@@ -24,6 +24,7 @@ type options struct {
 	source, sourceName string
 	targets            []string
 	output, format     string
+	inputFormats       []string
 	include, exclude   []string
 	acceptedStatuses   []string
 	includeNonAccepted bool
@@ -88,7 +89,16 @@ func (o *options) addRenderFlags(cmd *cobra.Command) {
 }
 
 func (o *options) addFormatFlag(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&o.format, "format", "markdown", "output format: markdown or json")
+	cmd.Flags().StringVar(&o.format, "format", "markdown", "output format: markdown, json or yaml")
+	_ = cmd.RegisterFlagCompletionFunc("format", cobra.FixedCompletions([]string{"markdown", "json", "yaml"}, cobra.ShellCompDirectiveNoFileComp))
+}
+
+// addInputFormatFlag registers --input-format, which selects how ADRs are
+// parsed. It is unrelated to --format, the output format.
+func (o *options) addInputFormatFlag(cmd *cobra.Command) {
+	cmd.Flags().StringArrayVar(&o.inputFormats, "input-format", nil,
+		"ADR input format: madr (Markdown) or yadr (YAML) (repeatable; replaces configured inputFormats; default madr for directories and stdin, by extension for a file argument)")
+	_ = cmd.RegisterFlagCompletionFunc("input-format", cobra.FixedCompletions([]string{"madr\tMarkdown ADRs", "yadr\tYAML ADRs"}, cobra.ShellCompDirectiveNoFileComp))
 }
 
 // resolveRoot returns the absolute repository root.
@@ -129,6 +139,13 @@ func (o *options) settings(cmd *cobra.Command) (root string, s config.Settings, 
 	}
 	if changed("target") {
 		s.Targets = o.targets
+	}
+	if changed("input-format") {
+		formats, err := config.ParseInputFormats(o.inputFormats)
+		if err != nil {
+			return "", s, usageError("--input-format: %v", err)
+		}
+		file.OverrideInputFormats(&s, formats)
 	}
 	if changed("accepted-status") {
 		if err := config.ValidateStatuses(o.acceptedStatuses); err != nil {
@@ -191,10 +208,19 @@ func (o *options) settings(cmd *cobra.Command) (root string, s config.Settings, 
 // checkFormat validates --format.
 func (o *options) checkFormat() error {
 	switch o.format {
-	case "markdown", "json":
+	case "markdown", "json", "yaml":
 		return nil
 	}
-	return usageError("--format must be markdown or json, not %q", o.format)
+	return usageError("--format must be markdown, json or yaml, not %q", o.format)
+}
+
+// structuredOutput converts the JSON encoding of a projection to the selected
+// structured output format (json or yaml).
+func (o *options) structuredOutput(data []byte, err error) ([]byte, error) {
+	if err != nil || o.format != "yaml" {
+		return data, err
+	}
+	return instructions.JSONToYAML(data)
 }
 
 // stdinSourceName validates --source-name, which is allowed only when the

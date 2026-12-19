@@ -1,5 +1,5 @@
-// Package madr parses Markdown Architecture Decision Records (MADR 4.x) and
-// validates them. It is independent of the filesystem, the CLI and output
+// Package madr parses Architecture Decision Records in Markdown (MADR 4.x) or
+// YAML (YADR) into one canonical model and validates them. It is independent of the filesystem, the CLI and output
 // targets: callers hand in document bytes together with a source identifier.
 package madr
 
@@ -8,12 +8,13 @@ import (
 	"strings"
 )
 
-// ADR is the agent-relevant projection of one MADR document.
+// ADR is the agent-relevant projection of one ADR document.
 //
 // Decision, Consequences and Confirmation hold the original Markdown of the
 // corresponding sections, sliced from the source document by line range with
 // leading and trailing blank lines removed and line endings normalised to LF.
-// An empty string means the section is absent or has no content.
+// An empty string means the section is absent or has no content. For YADR they
+// hold the Markdown composed from the decoded values (see ParseYADR).
 type ADR struct {
 	Title        string
 	Status       Status
@@ -30,6 +31,10 @@ type ADR struct {
 	// Findings are content warnings about the selected sections (for example
 	// relative links). They are reported by Validate for included ADRs only.
 	Findings []Diagnostic
+
+	// format is the concrete syntax of the source, "" for MADR. It only
+	// selects the wording of diagnostics.
+	format Format
 }
 
 // Options configures parsing. The zero value uses the English MADR section

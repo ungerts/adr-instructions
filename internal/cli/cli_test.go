@@ -188,7 +188,7 @@ func TestInvalidArguments(t *testing.T) {
 	tests := [][]string{
 		{"extract"},
 		{"extract", "a.md", "b.md"},
-		{"extract", "-", "--format", "yaml"},
+		{"extract", "-", "--format", "xml"},
 		{"extract", "-", "--output", "out.md"},
 		{"generate", "extra"},
 		{"generate", "--unknown-flag"},

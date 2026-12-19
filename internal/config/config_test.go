@@ -35,6 +35,7 @@ writeMode: replace-file
 		Source:                   "docs/adr",
 		Targets:                  []string{"agents-md", "claude-code"},
 		AcceptedStatuses:         []string{"accepted", "approved"},
+		InputFormats:             []madr.Format{madr.FormatMADR},
 		Include:                  []string{"**/*.md"},
 		Exclude:                  []string{"**/template.md"},
 		IncludeNonAccepted:       true,
@@ -294,5 +295,35 @@ func TestViewsAreOptional(t *testing.T) {
 	}
 	if _, err := Parse([]byte("defaultView: legacy\ntargetViews: {agents-md: legacy}\n")); err != nil {
 		t.Errorf("legacy is always available: %v", err)
+	}
+}
+
+func TestInputFormats(t *testing.T) {
+	resolve := func(src string) Settings {
+		t.Helper()
+		f, err := Parse([]byte(src))
+		if err != nil {
+			t.Fatalf("%q: %v", src, err)
+		}
+		return f.Resolve()
+	}
+	yadr := resolve("inputFormats: [yadr]")
+	if !reflect.DeepEqual(yadr.Include, []string{"**/*.yaml", "**/*.yml"}) {
+		t.Errorf("yadr include: %q", yadr.Include)
+	}
+	// The order of the list has no effect.
+	if a, b := resolve("inputFormats: [yadr, madr]"), resolve("inputFormats: [madr, yadr]"); !reflect.DeepEqual(a, b) {
+		t.Errorf("order matters:\n%+v\n%+v", a, b)
+	}
+	if s := resolve("inputFormats: [yadr]\ninclude: [\"a/*.yaml\"]\nexclude: []"); !reflect.DeepEqual(s.Include, []string{"a/*.yaml"}) || len(s.Exclude) != 0 {
+		t.Errorf("configured patterns replaced: %q %q", s.Include, s.Exclude)
+	}
+	if !reflect.DeepEqual(resolve("inputFormats: [madr]"), Defaults()) {
+		t.Error("madr is not the default")
+	}
+	for _, src := range []string{"inputFormats: []", "inputFormats: [json]", "inputFormats: [yadr, yadr]", "inputFormats: [YADR]", "inputFormats: yadr"} {
+		if _, err := Parse([]byte(src)); err == nil {
+			t.Errorf("%q accepted", src)
+		}
 	}
 }

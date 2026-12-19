@@ -118,8 +118,8 @@ func IsCore(id SectionID) bool {
 // LegacySelection is the selection of the legacy projection.
 var LegacySelection = []SectionID{SectionDecision, SectionConsequences, SectionConfirmation}
 
-// Document is the canonical, view-independent model of one parsed MADR
-// document. The embedded ADR is the legacy projection, exactly as returned by
+// Document is the canonical, view-independent model of one parsed ADR
+// document (MADR or YADR). The embedded ADR is the legacy projection, exactly as returned by
 // Parse; Document adds the additional H2 sections and the information needed
 // to validate any selection of sections.
 type Document struct {
