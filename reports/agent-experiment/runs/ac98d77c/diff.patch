@@ -1,0 +1,89 @@
+diff --git a/internal/httpapi/server.go b/internal/httpapi/server.go
+index 20f775a..06c2f78 100644
+--- a/internal/httpapi/server.go
++++ b/internal/httpapi/server.go
+@@ -2,10 +2,12 @@
+ package httpapi
+ 
+ import (
++	"context"
+ 	"encoding/json"
+ 	"errors"
+ 	"log/slog"
+ 	"net/http"
++	"sync"
+ 	"time"
+ 
+ 	"example.com/orders/internal/catalog"
+@@ -70,16 +72,18 @@ func (s server) placeOrder(w http.ResponseWriter, r *http.Request) {
+ 			writeProblem(w, http.StatusBadRequest, "invalid quantity")
+ 			return
+ 		}
+-		price, err := s.d.Catalog.PriceCents(r.Context(), it.ProductID)
+-		if errors.Is(err, catalog.ErrUnknownProduct) {
+-			writeProblem(w, http.StatusUnprocessableEntity, "unknown product")
+-			return
+-		} else if err != nil {
+-			writeProblem(w, http.StatusBadGateway, "catalog unavailable")
+-			return
+-		}
+-		o.Items = append(o.Items, order.Item{ProductID: it.ProductID, Quantity: it.Quantity, PriceCents: price})
+-		o.TotalCents += price * int64(it.Quantity)
++	}
++	prices, err := s.prices(r.Context(), req.Items)
++	if errors.Is(err, catalog.ErrUnknownProduct) {
++		writeProblem(w, http.StatusUnprocessableEntity, "unknown product")
++		return
++	} else if err != nil {
++		writeProblem(w, http.StatusBadGateway, "catalog unavailable")
++		return
++	}
++	for i, it := range req.Items {
++		o.Items = append(o.Items, order.Item{ProductID: it.ProductID, Quantity: it.Quantity, PriceCents: prices[i]})
++		o.TotalCents += prices[i] * int64(it.Quantity)
+ 	}
+ 	if err := s.d.Store.WithTx(func(tx *store.Tx) error { tx.SaveOrder(o); return nil }); err != nil {
+ 		writeProblem(w, http.StatusInternalServerError, "could not save order")
+@@ -88,6 +92,42 @@ func (s server) placeOrder(w http.ResponseWriter, r *http.Request) {
+ 	writeJSON(w, http.StatusCreated, o)
+ }
+ 
++// Per ADR-0010 prices are read from the catalog on every order (never cached),
++// each call with a 300 ms timeout and at most 8 calls in flight.
++const (
++	catalogTimeout     = 300 * time.Millisecond
++	catalogConcurrency = 8
++)
++
++// prices fetches the price of every item concurrently, in item order. It
++// returns the error of the first failing item (by position) for determinism.
++func (s server) prices(ctx context.Context, items []struct {
++	ProductID string `json:"productId"`
++	Quantity  int    `json:"quantity"`
++}) ([]int64, error) {
++	prices := make([]int64, len(items))
++	errs := make([]error, len(items))
++	sem := make(chan struct{}, catalogConcurrency)
++	var wg sync.WaitGroup
++	for i, it := range items {
++		sem <- struct{}{}
++		wg.Add(1)
++		go func() {
++			defer func() { <-sem; wg.Done() }()
++			cctx, cancel := context.WithTimeout(ctx, catalogTimeout)
++			defer cancel()
++			prices[i], errs[i] = s.d.Catalog.PriceCents(cctx, it.ProductID)
++		}()
++	}
++	wg.Wait()
++	for _, err := range errs {
++		if err != nil {
++			return nil, err
++		}
++	}
++	return prices, nil
++}
++
+ func (s server) getOrder(w http.ResponseWriter, r *http.Request) {
+ 	o, err := s.d.Store.Order(r.PathValue("id"))
+ 	if err != nil {

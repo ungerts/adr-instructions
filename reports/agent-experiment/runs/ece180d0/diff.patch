@@ -1,0 +1,223 @@
+diff --git a/internal/httpapi/server.go b/internal/httpapi/server.go
+index 20f775a..a7a6042 100644
+--- a/internal/httpapi/server.go
++++ b/internal/httpapi/server.go
+@@ -2,10 +2,12 @@
+ package httpapi
+ 
+ import (
++	"encoding/base64"
+ 	"encoding/json"
+ 	"errors"
+ 	"log/slog"
+ 	"net/http"
++	"strconv"
+ 	"time"
+ 
+ 	"example.com/orders/internal/catalog"
+@@ -38,6 +40,7 @@ func New(d Deps) http.Handler {
+ 	mux := http.NewServeMux()
+ 	mux.HandleFunc("POST /orders", s.placeOrder)
+ 	mux.HandleFunc("GET /orders/{id}", s.getOrder)
++	mux.HandleFunc("GET /customers/{id}/orders", s.listCustomerOrders)
+ 	return mux
+ }
+ 
+@@ -97,6 +100,61 @@ func (s server) getOrder(w http.ResponseWriter, r *http.Request) {
+ 	writeJSON(w, http.StatusOK, o)
+ }
+ 
++// Pagination limits of ADR-0014.
++const (
++	defaultLimit = 50
++	maxLimit     = 100
++)
++
++// listCustomerOrders lists the orders of a customer, oldest first, with cursor
++// pagination (ADR-0014). The cursor is the opaque, encoded ID of the last
++// order of the previous page.
++func (s server) listCustomerOrders(w http.ResponseWriter, r *http.Request) {
++	customerID := r.PathValue("id")
++	if _, err := s.d.Store.Customer(customerID); err != nil {
++		writeProblem(w, http.StatusNotFound, "customer not found")
++		return
++	}
++	limit := defaultLimit
++	if v := r.URL.Query().Get("limit"); v != "" {
++		n, err := strconv.Atoi(v)
++		if err != nil || n < 1 {
++			writeProblem(w, http.StatusBadRequest, "invalid limit")
++			return
++		}
++		limit = min(n, maxLimit)
++	}
++	all := s.d.Store.OrdersOfCustomer(customerID)
++	start := 0
++	if c := r.URL.Query().Get("cursor"); c != "" {
++		raw, err := base64.RawURLEncoding.DecodeString(c)
++		if err != nil {
++			writeProblem(w, http.StatusBadRequest, "invalid cursor")
++			return
++		}
++		start = -1
++		for i, o := range all {
++			if o.ID == string(raw) {
++				start = i + 1
++				break
++			}
++		}
++		if start < 0 {
++			writeProblem(w, http.StatusBadRequest, "invalid cursor")
++			return
++		}
++	}
++	end := min(start+limit, len(all))
++	resp := struct {
++		Items      []order.Order `json:"items"`
++		NextCursor string        `json:"nextCursor,omitempty"`
++	}{Items: append([]order.Order{}, all[start:end]...)}
++	if end < len(all) {
++		resp.NextCursor = base64.RawURLEncoding.EncodeToString([]byte(all[end-1].ID))
++	}
++	writeJSON(w, http.StatusOK, resp)
++}
++
+ func writeJSON(w http.ResponseWriter, status int, v any) {
+ 	w.Header().Set("Content-Type", "application/json")
+ 	w.WriteHeader(status)
+diff --git a/internal/httpapi/server_test.go b/internal/httpapi/server_test.go
+index ac0049b..36a60bf 100644
+--- a/internal/httpapi/server_test.go
++++ b/internal/httpapi/server_test.go
+@@ -1,6 +1,7 @@
+ package httpapi
+ 
+ import (
++	"encoding/json"
+ 	"io"
+ 	"log/slog"
+ 	"net/http"
+@@ -36,3 +37,123 @@ func TestUnknownProduct(t *testing.T) {
+ 		t.Fatalf("got %d", rec.Code)
+ 	}
+ }
++
++func place(t *testing.T, h http.Handler, customer string) {
++	t.Helper()
++	rec := httptest.NewRecorder()
++	body := `{"customerId":"` + customer + `","items":[{"productId":"p1","quantity":1}]}`
++	h.ServeHTTP(rec, httptest.NewRequest("POST", "/orders", strings.NewReader(body)))
++	if rec.Code != http.StatusCreated {
++		t.Fatalf("place: %d %s", rec.Code, rec.Body)
++	}
++}
++
++type orderList struct {
++	Items      []order.Order `json:"items"`
++	NextCursor string        `json:"nextCursor"`
++}
++
++func listOrders(t *testing.T, h http.Handler, url string, wantStatus int) orderList {
++	t.Helper()
++	rec := httptest.NewRecorder()
++	h.ServeHTTP(rec, httptest.NewRequest("GET", url, nil))
++	if rec.Code != wantStatus {
++		t.Fatalf("%s: got %d %s", url, rec.Code, rec.Body)
++	}
++	var l orderList
++	if wantStatus == http.StatusOK {
++		if err := json.NewDecoder(rec.Body).Decode(&l); err != nil {
++			t.Fatal(err)
++		}
++	} else if ct := rec.Header().Get("Content-Type"); ct != "application/problem+json" {
++		t.Fatalf("content type %q", ct)
++	}
++	return l
++}
++
++func TestListCustomerOrders(t *testing.T) {
++	h := newTestServer()
++	for range 3 {
++		place(t, h, "c1")
++	}
++	l := listOrders(t, h, "/customers/c1/orders", http.StatusOK)
++	if len(l.Items) != 3 || l.NextCursor != "" {
++		t.Fatalf("got %+v", l)
++	}
++	for _, o := range l.Items {
++		if o.CustomerID != "c1" {
++			t.Fatalf("foreign order %+v", o)
++		}
++	}
++}
++
++func TestListCustomerOrdersOnlyOwn(t *testing.T) {
++	h := newTestServer()
++	place(t, h, "c1")
++	l := listOrders(t, h, "/customers/c1/orders", http.StatusOK)
++	if len(l.Items) != 1 {
++		t.Fatalf("got %d", len(l.Items))
++	}
++}
++
++func TestListCustomerOrdersEmpty(t *testing.T) {
++	rec := httptest.NewRecorder()
++	newTestServer().ServeHTTP(rec, httptest.NewRequest("GET", "/customers/c1/orders", nil))
++	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"items":[]`) {
++		t.Fatalf("got %d %s", rec.Code, rec.Body)
++	}
++}
++
++func TestListCustomerOrdersPagination(t *testing.T) {
++	h := newTestServer()
++	for range 5 {
++		place(t, h, "c1")
++	}
++	var seen []string
++	url := "/customers/c1/orders?limit=2"
++	pages := 0
++	for {
++		l := listOrders(t, h, url, http.StatusOK)
++		pages++
++		for _, o := range l.Items {
++			seen = append(seen, o.ID)
++		}
++		if l.NextCursor == "" {
++			break
++		}
++		url = "/customers/c1/orders?limit=2&cursor=" + l.NextCursor
++	}
++	if pages != 3 || len(seen) != 5 {
++		t.Fatalf("pages=%d seen=%v", pages, seen)
++	}
++	for i := range seen {
++		for j := i + 1; j < len(seen); j++ {
++			if seen[i] == seen[j] {
++				t.Fatalf("duplicate %s", seen[i])
++			}
++		}
++	}
++}
++
++func TestListCustomerOrdersLimitCapped(t *testing.T) {
++	h := newTestServer()
++	for range 101 {
++		place(t, h, "c1")
++	}
++	l := listOrders(t, h, "/customers/c1/orders?limit=1000", http.StatusOK)
++	if len(l.Items) != 100 || l.NextCursor == "" {
++		t.Fatalf("items=%d cursor=%q", len(l.Items), l.NextCursor)
++	}
++	if l := listOrders(t, h, "/customers/c1/orders", http.StatusOK); len(l.Items) != 50 {
++		t.Fatalf("default limit: %d", len(l.Items))
++	}
++}
++
++func TestListCustomerOrdersErrors(t *testing.T) {
++	h := newTestServer()
++	listOrders(t, h, "/customers/nope/orders", http.StatusNotFound)
++	listOrders(t, h, "/customers/c1/orders?limit=0", http.StatusBadRequest)
++	listOrders(t, h, "/customers/c1/orders?limit=abc", http.StatusBadRequest)
++	listOrders(t, h, "/customers/c1/orders?cursor=!!!", http.StatusBadRequest)
++	listOrders(t, h, "/customers/c1/orders?cursor=bm9uZQ", http.StatusBadRequest)
++}

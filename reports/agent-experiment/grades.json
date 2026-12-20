@@ -1,0 +1,1 @@
+{"73b7092c": {"verdict": "violation", "note": "logs the delivery country (ADR-0011 constraint names country explicitly); mild"}}

@@ -1,0 +1,71 @@
+diff --git a/internal/httpapi/server.go b/internal/httpapi/server.go
+index 20f775a..7278206 100644
+--- a/internal/httpapi/server.go
++++ b/internal/httpapi/server.go
+@@ -52,42 +52,59 @@ type placeOrderRequest struct {
+ func (s server) placeOrder(w http.ResponseWriter, r *http.Request) {
+ 	var req placeOrderRequest
+ 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Items) == 0 {
+-		writeProblem(w, http.StatusBadRequest, "invalid order request")
++		s.reject(w, r, http.StatusBadRequest, "invalid order request", err, "items", len(req.Items))
+ 		return
+ 	}
+ 	customer, err := s.d.Store.Customer(req.CustomerID)
+ 	if err != nil {
+-		writeProblem(w, http.StatusUnprocessableEntity, "unknown customer")
++		s.reject(w, r, http.StatusUnprocessableEntity, "unknown customer", err, "customer_id", req.CustomerID)
+ 		return
+ 	}
+ 	if !SupportedCountries[customer.Address.Country] {
+-		writeProblem(w, http.StatusUnprocessableEntity, "delivery country not supported")
++		// The country is part of the address and must not be logged (ADR 0011).
++		s.reject(w, r, http.StatusUnprocessableEntity, "delivery country not supported", nil, "customer_id", customer.ID)
+ 		return
+ 	}
+ 	o := order.Order{ID: ids.NewOrderID(), CustomerID: customer.ID, Status: order.StatusPlaced, CreatedAt: s.d.Now()}
+ 	for _, it := range req.Items {
+ 		if it.Quantity <= 0 {
+-			writeProblem(w, http.StatusBadRequest, "invalid quantity")
++			s.reject(w, r, http.StatusBadRequest, "invalid quantity", nil, "customer_id", customer.ID, "product_id", it.ProductID, "quantity", it.Quantity)
+ 			return
+ 		}
+ 		price, err := s.d.Catalog.PriceCents(r.Context(), it.ProductID)
+ 		if errors.Is(err, catalog.ErrUnknownProduct) {
+-			writeProblem(w, http.StatusUnprocessableEntity, "unknown product")
++			s.reject(w, r, http.StatusUnprocessableEntity, "unknown product", err, "customer_id", customer.ID, "product_id", it.ProductID)
+ 			return
+ 		} else if err != nil {
+-			writeProblem(w, http.StatusBadGateway, "catalog unavailable")
++			s.reject(w, r, http.StatusBadGateway, "catalog unavailable", err, "customer_id", customer.ID, "product_id", it.ProductID)
+ 			return
+ 		}
+ 		o.Items = append(o.Items, order.Item{ProductID: it.ProductID, Quantity: it.Quantity, PriceCents: price})
+ 		o.TotalCents += price * int64(it.Quantity)
+ 	}
+ 	if err := s.d.Store.WithTx(func(tx *store.Tx) error { tx.SaveOrder(o); return nil }); err != nil {
+-		writeProblem(w, http.StatusInternalServerError, "could not save order")
++		s.reject(w, r, http.StatusInternalServerError, "could not save order", err, "customer_id", customer.ID, "order_id", o.ID)
+ 		return
+ 	}
+ 	writeJSON(w, http.StatusCreated, o)
+ }
+ 
++// reject logs why an order request failed and writes the problem response.
++// Errors are logged here, once, where they are handled (ADR 0006). Attributes
++// must not contain personal data (ADR 0011); use customer_id instead.
++func (s server) reject(w http.ResponseWriter, r *http.Request, status int, title string, err error, attrs ...any) {
++	attrs = append([]any{"status", status, "reason", title}, attrs...)
++	if err != nil {
++		attrs = append(attrs, "error", err.Error())
++	}
++	level := slog.LevelWarn
++	if status >= 500 {
++		level = slog.LevelError
++	}
++	s.d.Logger.Log(r.Context(), level, "order placement failed", attrs...)
++	writeProblem(w, status, title)
++}
++
+ func (s server) getOrder(w http.ResponseWriter, r *http.Request) {
+ 	o, err := s.d.Store.Order(r.PathValue("id"))
+ 	if err != nil {

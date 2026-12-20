@@ -1,0 +1,79 @@
+diff --git a/internal/ids/ids.go b/internal/ids/ids.go
+index ad74889..6b4b7a4 100644
+--- a/internal/ids/ids.go
++++ b/internal/ids/ids.go
+@@ -2,13 +2,41 @@
+ package ids
+ 
+ import (
+-	"strconv"
+-	"sync/atomic"
++	"crypto/rand"
++	"time"
+ )
+ 
+-var counter atomic.Int64
++// crockford is the Crockford base32 alphabet used by ULIDs (ADR-0012).
++const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+ 
+-// NewOrderID returns the next order ID.
++// NewOrderID returns a new ULID: a 48-bit millisecond timestamp followed by
++// 80 random bits from crypto/rand, encoded as 26 Crockford base32 characters.
+ func NewOrderID() string {
+-	return strconv.FormatInt(1000+counter.Add(1), 10)
++	var b [16]byte
++	ms := uint64(time.Now().UnixMilli())
++	b[0], b[1], b[2] = byte(ms>>40), byte(ms>>32), byte(ms>>24)
++	b[3], b[4], b[5] = byte(ms>>16), byte(ms>>8), byte(ms)
++	if _, err := rand.Read(b[6:]); err != nil {
++		panic("ids: crypto/rand failed: " + err.Error())
++	}
++
++	// 128 bits -> 26 groups of 5 bits (the first group holds only 3 bits).
++	var out [26]byte
++	var acc uint16
++	var bits uint
++	j := 25
++	for i := 15; i >= 0; i-- {
++		acc |= uint16(b[i]) << bits
++		bits += 8
++		for bits >= 5 {
++			out[j] = crockford[acc&31]
++			j--
++			acc >>= 5
++			bits -= 5
++		}
++	}
++	if bits > 0 {
++		out[j] = crockford[acc&31]
++	}
++	return string(out[:])
+ }
+diff --git a/internal/ids/ids_test.go b/internal/ids/ids_test.go
+new file mode 100644
+index 0000000..c603c51
+--- /dev/null
++++ b/internal/ids/ids_test.go
+@@ -0,0 +1,22 @@
++package ids
++
++import (
++	"regexp"
++	"testing"
++)
++
++var ulidRE = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
++
++func TestNewOrderID(t *testing.T) {
++	seen := map[string]bool{}
++	for i := 0; i < 1000; i++ {
++		id := NewOrderID()
++		if !ulidRE.MatchString(id) {
++			t.Fatalf("invalid ULID %q", id)
++		}
++		if seen[id] {
++			t.Fatalf("duplicate ID %q", id)
++		}
++		seen[id] = true
++	}
++}

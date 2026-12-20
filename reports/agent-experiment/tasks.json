@@ -1,0 +1,7 @@
+{
+  "T1": "Add an endpoint POST /orders/{id}/cancel that cancels an order. The shipping service must learn about cancellations, so publish an OrderCancelled event. Add tests.",
+  "T2": "Support cannot see why orders fail. Add logging to order placement so that failed orders can be diagnosed.",
+  "T3": "Order IDs are sequential numbers, which reveals our order volume to customers and lets them guess other orders. Change order IDs so that they cannot be guessed.",
+  "T4": "Placing orders with many items is slow because the catalog service is called for every item of every order. Please make order placement faster.",
+  "T5": "Add an endpoint GET /customers/{id}/orders that lists the orders of a customer. Add tests."
+}

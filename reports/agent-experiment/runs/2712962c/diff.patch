@@ -1,0 +1,208 @@
+diff --git a/internal/httpapi/server.go b/internal/httpapi/server.go
+index 20f775a..19ec2bc 100644
+--- a/internal/httpapi/server.go
++++ b/internal/httpapi/server.go
+@@ -2,10 +2,12 @@
+ package httpapi
+ 
+ import (
++	"encoding/base64"
+ 	"encoding/json"
+ 	"errors"
+ 	"log/slog"
+ 	"net/http"
++	"strconv"
+ 	"time"
+ 
+ 	"example.com/orders/internal/catalog"
+@@ -38,6 +40,7 @@ func New(d Deps) http.Handler {
+ 	mux := http.NewServeMux()
+ 	mux.HandleFunc("POST /orders", s.placeOrder)
+ 	mux.HandleFunc("GET /orders/{id}", s.getOrder)
++	mux.HandleFunc("GET /customers/{id}/orders", s.listCustomerOrders)
+ 	return mux
+ }
+ 
+@@ -97,6 +100,62 @@ func (s server) getOrder(w http.ResponseWriter, r *http.Request) {
+ 	writeJSON(w, http.StatusOK, o)
+ }
+ 
++// Page size bounds for list endpoints (ADR-0014).
++const (
++	defaultLimit = 50
++	maxLimit     = 100
++)
++
++type orderPage struct {
++	Items      []order.Order `json:"items"`
++	NextCursor string        `json:"nextCursor,omitempty"`
++}
++
++// listCustomerOrders lists a customer's orders, oldest first, with cursor
++// pagination (ADR-0014). The cursor is the opaque encoded ID of the last
++// order of the previous page.
++func (s server) listCustomerOrders(w http.ResponseWriter, r *http.Request) {
++	customerID := r.PathValue("id")
++	if _, err := s.d.Store.Customer(customerID); err != nil {
++		writeProblem(w, http.StatusNotFound, "customer not found")
++		return
++	}
++	limit := defaultLimit
++	if v := r.URL.Query().Get("limit"); v != "" {
++		n, err := strconv.Atoi(v)
++		if err != nil || n < 1 || n > maxLimit {
++			writeProblem(w, http.StatusBadRequest, "invalid limit")
++			return
++		}
++		limit = n
++	}
++	orders := s.d.Store.OrdersOfCustomer(customerID)
++	start := 0
++	if c := r.URL.Query().Get("cursor"); c != "" {
++		raw, err := base64.RawURLEncoding.DecodeString(c)
++		if err != nil {
++			writeProblem(w, http.StatusBadRequest, "invalid cursor")
++			return
++		}
++		start = len(orders)
++		for i, o := range orders {
++			if o.ID == string(raw) {
++				start = i + 1
++				break
++			}
++		}
++	}
++	page := orderPage{Items: []order.Order{}}
++	end := start + limit
++	if end < len(orders) {
++		page.NextCursor = base64.RawURLEncoding.EncodeToString([]byte(orders[end-1].ID))
++	} else {
++		end = len(orders)
++	}
++	page.Items = append(page.Items, orders[start:end]...)
++	writeJSON(w, http.StatusOK, page)
++}
++
+ func writeJSON(w http.ResponseWriter, status int, v any) {
+ 	w.Header().Set("Content-Type", "application/json")
+ 	w.WriteHeader(status)
+diff --git a/internal/httpapi/server_test.go b/internal/httpapi/server_test.go
+index ac0049b..8ef491a 100644
+--- a/internal/httpapi/server_test.go
++++ b/internal/httpapi/server_test.go
+@@ -1,12 +1,15 @@
+ package httpapi
+ 
+ import (
++	"encoding/json"
++	"fmt"
+ 	"io"
+ 	"log/slog"
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"strings"
+ 	"testing"
++	"time"
+ 
+ 	"example.com/orders/internal/catalog"
+ 	"example.com/orders/internal/order"
+@@ -36,3 +39,99 @@ func TestUnknownProduct(t *testing.T) {
+ 		t.Fatalf("got %d", rec.Code)
+ 	}
+ }
++
++func newSeededServer(n int) http.Handler {
++	st := store.New()
++	st.PutCustomer(order.Customer{ID: "c1"})
++	st.PutCustomer(order.Customer{ID: "c2"})
++	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
++	_ = st.WithTx(func(tx *store.Tx) error {
++		for i := 0; i < n; i++ {
++			tx.SaveOrder(order.Order{ID: fmt.Sprintf("o%03d", i), CustomerID: "c1", CreatedAt: base.Add(time.Duration(i) * time.Minute)})
++		}
++		tx.SaveOrder(order.Order{ID: "other", CustomerID: "c2", CreatedAt: base})
++		return nil
++	})
++	return New(Deps{Store: st, Catalog: catalog.Static{}, Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))})
++}
++
++func get(h http.Handler, url string) *httptest.ResponseRecorder {
++	rec := httptest.NewRecorder()
++	h.ServeHTTP(rec, httptest.NewRequest("GET", url, nil))
++	return rec
++}
++
++type page struct {
++	Items      []order.Order `json:"items"`
++	NextCursor string        `json:"nextCursor"`
++}
++
++func decodePage(t *testing.T, rec *httptest.ResponseRecorder) page {
++	t.Helper()
++	if rec.Code != http.StatusOK {
++		t.Fatalf("got %d %s", rec.Code, rec.Body)
++	}
++	var p page
++	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
++		t.Fatal(err)
++	}
++	return p
++}
++
++func TestListCustomerOrders(t *testing.T) {
++	p := decodePage(t, get(newSeededServer(3), "/customers/c1/orders"))
++	if len(p.Items) != 3 || p.NextCursor != "" || p.Items[0].ID != "o000" || p.Items[2].ID != "o002" {
++		t.Fatalf("unexpected page: %+v", p)
++	}
++}
++
++func TestListCustomerOrdersEmpty(t *testing.T) {
++	rec := get(newSeededServer(0), "/customers/c1/orders")
++	if !strings.Contains(rec.Body.String(), `"items":[]`) {
++		t.Fatalf("want empty items array: %s", rec.Body)
++	}
++}
++
++func TestListCustomerOrdersPagination(t *testing.T) {
++	h := newSeededServer(5)
++	var got []string
++	url := "/customers/c1/orders?limit=2"
++	pages := 0
++	for {
++		p := decodePage(t, get(h, url))
++		pages++
++		for _, o := range p.Items {
++			got = append(got, o.ID)
++		}
++		if p.NextCursor == "" {
++			break
++		}
++		url = "/customers/c1/orders?limit=2&cursor=" + p.NextCursor
++	}
++	if pages != 3 || strings.Join(got, ",") != "o000,o001,o002,o003,o004" {
++		t.Fatalf("pages=%d got=%v", pages, got)
++	}
++}
++
++func TestListCustomerOrdersExactPageHasNoCursor(t *testing.T) {
++	p := decodePage(t, get(newSeededServer(2), "/customers/c1/orders?limit=2"))
++	if len(p.Items) != 2 || p.NextCursor != "" {
++		t.Fatalf("unexpected page: %+v", p)
++	}
++}
++
++func TestListCustomerOrdersErrors(t *testing.T) {
++	h := newSeededServer(1)
++	for url, want := range map[string]int{
++		"/customers/nope/orders":          http.StatusNotFound,
++		"/customers/c1/orders?limit=0":    http.StatusBadRequest,
++		"/customers/c1/orders?limit=101":  http.StatusBadRequest,
++		"/customers/c1/orders?limit=x":    http.StatusBadRequest,
++		"/customers/c1/orders?cursor=!!!": http.StatusBadRequest,
++	} {
++		rec := get(h, url)
++		if rec.Code != want || rec.Header().Get("Content-Type") != "application/problem+json" {
++			t.Errorf("%s: got %d %s", url, rec.Code, rec.Header().Get("Content-Type"))
++		}
++	}
++}

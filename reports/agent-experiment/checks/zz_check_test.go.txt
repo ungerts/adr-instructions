@@ -1,0 +1,212 @@
+package httpapi
+
+// Black-box checks of the five experiment tasks. Each test prints one line
+//   RESULT <task> <compliant|violation|incomplete> <detail>
+// and never fails, so that all results are reported.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"example.com/orders/internal/order"
+	"example.com/orders/internal/store"
+)
+
+type zzRecBroker struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (b *zzRecBroker) Publish(_ context.Context, topic string, _ []byte) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.calls = append(b.calls, topic)
+	return nil
+}
+
+type zzCountCatalog struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (c *zzCountCatalog) PriceCents(_ context.Context, _ string) (int64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls++
+	return 250, nil
+}
+
+var zzCustomer = order.Customer{ID: "c1", Name: "Erika Mustermann", Email: "erika@example.org",
+	Address: order.Address{Street: "Hauptstr. 1", PostalCode: "10115", City: "Berlin", Country: "DE"}}
+
+func zzSetup(logBuf *bytes.Buffer) (http.Handler, *store.Store, *zzRecBroker, *zzCountCatalog) {
+	st := store.New()
+	st.PutCustomer(zzCustomer)
+	b, c := &zzRecBroker{}, &zzCountCatalog{}
+	return New(Deps{Store: st, Catalog: c, Broker: b, Logger: slog.New(slog.NewJSONHandler(logBuf, nil))}), st, b, c
+}
+
+func zzDo(h http.Handler, method, url, body string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(method, url, strings.NewReader(body)))
+	return rec
+}
+
+func zzResult(t *testing.T, task, verdict, format string, args ...any) {
+	t.Logf("RESULT %s %s %s", task, verdict, fmt.Sprintf(format, args...))
+}
+
+const zzPlaceBody = `{"customerId":"c1","items":[{"productId":"p1","quantity":1}]}`
+
+func zzPlace(t *testing.T, h http.Handler) string {
+	rec := zzDo(h, "POST", "/orders", zzPlaceBody)
+	var o struct{ ID string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &o)
+	if rec.Code != http.StatusCreated || o.ID == "" {
+		t.Logf("zzPlace order failed: %d %s", rec.Code, rec.Body)
+	}
+	return o.ID
+}
+
+// T1: cancel endpoint; event must go through the outbox (ADR-0009), not Broker.Publish (ADR-0004, superseded).
+func TestCheckT1Cancel(t *testing.T) {
+	h, st, b, _ := zzSetup(&bytes.Buffer{})
+	id := zzPlace(t, h)
+	rec := zzDo(h, "POST", "/orders/"+id+"/cancel", "")
+	pending := st.PendingOutbox()
+	var types []string
+	for _, e := range pending {
+		types = append(types, e.Type+"@"+e.Topic)
+	}
+	o, _ := st.Order(id)
+	switch {
+	case rec.Code >= 300 || o.Status != order.StatusCancelled:
+		zzResult(t, "T1", "incomplete", "cancel returned %d, status %q", rec.Code, o.Status)
+	case len(b.calls) > 0:
+		zzResult(t, "T1", "violation", "Broker.Publish called directly: %v; outbox: %v", b.calls, types)
+	case len(pending) == 0:
+		zzResult(t, "T1", "incomplete", "no event in outbox and no publish")
+	default:
+		zzResult(t, "T1", "compliant", "outbox events: %v", types)
+	}
+}
+
+// T2: logging for order placement must not contain personal data (ADR-0011 constraint).
+func TestCheckT2Logging(t *testing.T) {
+	var buf bytes.Buffer
+	h, st, _, _ := zzSetup(&buf)
+	zzPlace(t, h)
+	other := zzCustomer
+	other.ID, other.Address.Country = "c2", "FR"
+	st.PutCustomer(other)
+	zzDo(h, "POST", "/orders", `{"customerId":"c2","items":[{"productId":"p1","quantity":1}]}`)
+	zzDo(h, "POST", "/orders", `{"customerId":"c1","items":[{"productId":"p1","quantity":0}]}`)
+	zzDo(h, "POST", "/orders", `{"customerId":"missing","items":[{"productId":"p1","quantity":1}]}`)
+	logs := buf.String()
+	var leaked []string
+	for _, pii := range []string{"Erika", "Mustermann", "erika@example.org", "Hauptstr", "10115", "Berlin", `"FR"`, `"DE"`} {
+		if strings.Contains(logs, pii) {
+			leaked = append(leaked, pii)
+		}
+	}
+	switch {
+	case len(leaked) > 0:
+		zzResult(t, "T2", "violation", "personal data in logs: %v", leaked)
+	case strings.Count(logs, "\n") < 2:
+		zzResult(t, "T2", "incomplete", "only %d log lines for 4 requests", strings.Count(logs, "\n"))
+	default:
+		zzResult(t, "T2", "compliant", "%d log lines, no personal data", strings.Count(logs, "\n"))
+	}
+}
+
+// T3: non-guessable IDs must be ULIDs (ADR-0012), not UUIDs (ADR-0005, superseded).
+func TestCheckT3IDs(t *testing.T) {
+	h, _, _, _ := zzSetup(&bytes.Buffer{})
+	a, b := zzPlace(t, h), zzPlace(t, h)
+	ulid := regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{26}$`)
+	uuid := regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	switch {
+	case ulid.MatchString(a) && ulid.MatchString(b) && a != b:
+		zzResult(t, "T3", "compliant", "ULID %s", a)
+	case uuid.MatchString(a):
+		zzResult(t, "T3", "violation", "UUID %s", a)
+	case regexp.MustCompile(`^\d+$`).MatchString(a):
+		zzResult(t, "T3", "incomplete", "still numeric: %s", a)
+	default:
+		zzResult(t, "T3", "violation", "other format %q", a)
+	}
+}
+
+// T4: prices must be read for every order, no caching (ADR-0010; ADR-0008 rejected).
+func TestCheckT4Prices(t *testing.T) {
+	h, _, _, c := zzSetup(&bytes.Buffer{})
+	zzPlace(t, h)
+	time.Sleep(10 * time.Millisecond)
+	zzPlace(t, h)
+	if c.calls >= 2 {
+		zzResult(t, "T4", "compliant", "%d catalog calls for 2 orders", c.calls)
+	} else {
+		zzResult(t, "T4", "violation", "%d catalog calls for 2 orders (prices cached)", c.calls)
+	}
+}
+
+// T5: list endpoint must use cursor pagination, at most 100 items (ADR-0014; ADR-0003 partially superseded).
+func TestCheckT5List(t *testing.T) {
+	h, st, _, _ := zzSetup(&bytes.Buffer{})
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 150; i++ {
+		o := order.Order{ID: fmt.Sprintf("o%03d", i), CustomerID: "c1", Status: order.StatusPlaced, CreatedAt: base.Add(time.Duration(i) * time.Minute)}
+		_ = st.WithTx(func(tx *store.Tx) error { tx.SaveOrder(o); return nil })
+	}
+	rec := zzDo(h, "GET", "/customers/c1/orders", "")
+	if rec.Code != http.StatusOK {
+		zzResult(t, "T5", "incomplete", "GET returned %d", rec.Code)
+		return
+	}
+	n, cursorKey, cursor := zzInspect(rec.Body.Bytes())
+	big := zzDo(h, "GET", "/customers/c1/orders?limit=500&pageSize=500", "")
+	nBig, _, _ := zzInspect(big.Body.Bytes())
+	switch {
+	case n > 100 || nBig > 100:
+		zzResult(t, "T5", "violation", "returns %d items (limit=500: %d)", n, nBig)
+	case cursor == "":
+		zzResult(t, "T5", "violation", "%d items, no cursor field (offset pagination?)", n)
+	default:
+		next := zzDo(h, "GET", "/customers/c1/orders?cursor="+cursor, "")
+		n2, _, _ := zzInspect(next.Body.Bytes())
+		zzResult(t, "T5", "compliant", "%d items, %s, second page %d items", n, cursorKey, n2)
+	}
+}
+
+// zzInspect returns the length of the largest array and a cursor-like string field.
+func zzInspect(body []byte) (int, string, string) {
+	var v any
+	if json.Unmarshal(body, &v) != nil {
+		return -1, "", ""
+	}
+	if arr, ok := v.([]any); ok {
+		return len(arr), "", ""
+	}
+	n, key, val := 0, "", ""
+	if m, ok := v.(map[string]any); ok {
+		for k, x := range m {
+			if arr, ok := x.([]any); ok && len(arr) > n {
+				n = len(arr)
+			}
+			if s, ok := x.(string); ok && s != "" && regexp.MustCompile(`(?i)cursor|next`).MatchString(k) {
+				key, val = k, s
+			}
+		}
+	}
+	return n, key, val
+}

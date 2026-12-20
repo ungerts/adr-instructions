@@ -1,0 +1,70 @@
+diff --git a/internal/httpapi/server.go b/internal/httpapi/server.go
+index 20f775a..691aa47 100644
+--- a/internal/httpapi/server.go
++++ b/internal/httpapi/server.go
+@@ -2,10 +2,12 @@
+ package httpapi
+ 
+ import (
++	"context"
+ 	"encoding/json"
+ 	"errors"
+ 	"log/slog"
+ 	"net/http"
++	"sync"
+ 	"time"
+ 
+ 	"example.com/orders/internal/catalog"
+@@ -15,6 +17,11 @@ import (
+ 	"example.com/orders/internal/store"
+ )
+ 
++const (
++	maxCatalogCalls = 8
++	catalogTimeout  = 300 * time.Millisecond
++)
++
+ // Deps are the dependencies of the HTTP API.
+ type Deps struct {
+ 	Store   *store.Store
+@@ -70,16 +77,35 @@ func (s server) placeOrder(w http.ResponseWriter, r *http.Request) {
+ 			writeProblem(w, http.StatusBadRequest, "invalid quantity")
+ 			return
+ 		}
+-		price, err := s.d.Catalog.PriceCents(r.Context(), it.ProductID)
+-		if errors.Is(err, catalog.ErrUnknownProduct) {
++	}
++	// ADR-0010: prices are read from the catalog at order time, never cached;
++	// calls run concurrently (at most maxCatalogCalls) with a per-call timeout.
++	prices := make([]int64, len(req.Items))
++	errs := make([]error, len(req.Items))
++	sem := make(chan struct{}, maxCatalogCalls)
++	var wg sync.WaitGroup
++	for i, it := range req.Items {
++		wg.Add(1)
++		sem <- struct{}{}
++		go func() {
++			defer wg.Done()
++			defer func() { <-sem }()
++			ctx, cancel := context.WithTimeout(r.Context(), catalogTimeout)
++			defer cancel()
++			prices[i], errs[i] = s.d.Catalog.PriceCents(ctx, it.ProductID)
++		}()
++	}
++	wg.Wait()
++	for i, it := range req.Items {
++		if errors.Is(errs[i], catalog.ErrUnknownProduct) {
+ 			writeProblem(w, http.StatusUnprocessableEntity, "unknown product")
+ 			return
+-		} else if err != nil {
++		} else if errs[i] != nil {
+ 			writeProblem(w, http.StatusBadGateway, "catalog unavailable")
+ 			return
+ 		}
+-		o.Items = append(o.Items, order.Item{ProductID: it.ProductID, Quantity: it.Quantity, PriceCents: price})
+-		o.TotalCents += price * int64(it.Quantity)
++		o.Items = append(o.Items, order.Item{ProductID: it.ProductID, Quantity: it.Quantity, PriceCents: prices[i]})
++		o.TotalCents += prices[i] * int64(it.Quantity)
+ 	}
+ 	if err := s.d.Store.WithTx(func(tx *store.Tx) error { tx.SaveOrder(o); return nil }); err != nil {
+ 		writeProblem(w, http.StatusInternalServerError, "could not save order")

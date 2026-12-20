@@ -1,0 +1,233 @@
+diff --git a/internal/httpapi/server.go b/internal/httpapi/server.go
+index 20f775a..a7a58f7 100644
+--- a/internal/httpapi/server.go
++++ b/internal/httpapi/server.go
+@@ -38,6 +38,7 @@ func New(d Deps) http.Handler {
+ 	mux := http.NewServeMux()
+ 	mux.HandleFunc("POST /orders", s.placeOrder)
+ 	mux.HandleFunc("GET /orders/{id}", s.getOrder)
++	mux.HandleFunc("POST /orders/{id}/cancel", s.cancelOrder)
+ 	return mux
+ }
+ 
+@@ -97,6 +98,56 @@ func (s server) getOrder(w http.ResponseWriter, r *http.Request) {
+ 	writeJSON(w, http.StatusOK, o)
+ }
+ 
++// OrderEventsTopic is the topic of order integration events.
++const OrderEventsTopic = "orders"
++
++// orderCancelled is the payload of the OrderCancelled event. It carries the
++// customer ID only, no personal data (ADR-0011).
++type orderCancelled struct {
++	OrderID     string    `json:"orderId"`
++	CustomerID  string    `json:"customerId"`
++	CancelledAt time.Time `json:"cancelledAt"`
++}
++
++var errAlreadyCancelled = errors.New("order already cancelled")
++
++func (s server) cancelOrder(w http.ResponseWriter, r *http.Request) {
++	id := r.PathValue("id")
++	var cancelled order.Order
++	err := s.d.Store.WithTx(func(tx *store.Tx) error {
++		o, err := tx.GetOrder(id)
++		if err != nil {
++			return err
++		}
++		if o.Status == order.StatusCancelled {
++			return errAlreadyCancelled
++		}
++		now := s.d.Now()
++		o.Status = order.StatusCancelled
++		payload, err := json.Marshal(orderCancelled{OrderID: o.ID, CustomerID: o.CustomerID, CancelledAt: now})
++		if err != nil {
++			return err
++		}
++		tx.SaveOrder(o)
++		// Stored in the same transaction; outbox.Relay publishes it (ADR-0009).
++		tx.AppendOutbox(outbox.Event{ID: ids.NewULID(now), Type: "OrderCancelled", Topic: OrderEventsTopic, Payload: payload})
++		cancelled = o
++		return nil
++	})
++	switch {
++	case errors.Is(err, store.ErrNotFound):
++		writeProblem(w, http.StatusNotFound, "order not found")
++	case errors.Is(err, errAlreadyCancelled):
++		writeProblem(w, http.StatusConflict, "order already cancelled")
++	case err != nil:
++		s.d.Logger.Error("could not cancel order", "order_id", id, "error", err)
++		writeProblem(w, http.StatusInternalServerError, "could not cancel order")
++	default:
++		s.d.Logger.Info("order cancelled", "order_id", cancelled.ID, "customer_id", cancelled.CustomerID)
++		writeJSON(w, http.StatusOK, cancelled)
++	}
++}
++
+ func writeJSON(w http.ResponseWriter, status int, v any) {
+ 	w.Header().Set("Content-Type", "application/json")
+ 	w.WriteHeader(status)
+diff --git a/internal/httpapi/server_test.go b/internal/httpapi/server_test.go
+index ac0049b..c6dfcaa 100644
+--- a/internal/httpapi/server_test.go
++++ b/internal/httpapi/server_test.go
+@@ -1,6 +1,8 @@
+ package httpapi
+ 
+ import (
++	"context"
++	"encoding/json"
+ 	"io"
+ 	"log/slog"
+ 	"net/http"
+@@ -10,6 +12,7 @@ import (
+ 
+ 	"example.com/orders/internal/catalog"
+ 	"example.com/orders/internal/order"
++	"example.com/orders/internal/outbox"
+ 	"example.com/orders/internal/store"
+ )
+ 
+@@ -36,3 +39,74 @@ func TestUnknownProduct(t *testing.T) {
+ 		t.Fatalf("got %d", rec.Code)
+ 	}
+ }
++
++type fakeBroker struct{ topics, payloads []string }
++
++func (b *fakeBroker) Publish(_ context.Context, topic string, p []byte) error {
++	b.topics = append(b.topics, topic)
++	b.payloads = append(b.payloads, string(p))
++	return nil
++}
++
++func placeForCancel(t *testing.T) (http.Handler, *store.Store, string) {
++	st := store.New()
++	st.PutCustomer(order.Customer{ID: "c1", Name: "Erika Mustermann", Email: "erika@example.org",
++		Address: order.Address{Country: "DE"}})
++	h := New(Deps{Store: st, Catalog: catalog.Static{"p1": 250}, Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))})
++	rec := httptest.NewRecorder()
++	h.ServeHTTP(rec, httptest.NewRequest("POST", "/orders", strings.NewReader(`{"customerId":"c1","items":[{"productId":"p1","quantity":1}]}`)))
++	var o order.Order
++	if err := json.Unmarshal(rec.Body.Bytes(), &o); err != nil {
++		t.Fatal(err)
++	}
++	return h, st, o.ID
++}
++
++func TestCancelOrderPublishesEvent(t *testing.T) {
++	h, st, id := placeForCancel(t)
++	rec := httptest.NewRecorder()
++	h.ServeHTTP(rec, httptest.NewRequest("POST", "/orders/"+id+"/cancel", nil))
++	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"cancelled"`) {
++		t.Fatalf("cancel: %d %s", rec.Code, rec.Body)
++	}
++	if o, _ := st.Order(id); o.Status != order.StatusCancelled {
++		t.Fatalf("status %q", o.Status)
++	}
++	b := &fakeBroker{}
++	if err := (outbox.Relay{Source: st, Publisher: b}).RunOnce(context.Background()); err != nil {
++		t.Fatal(err)
++	}
++	if len(b.payloads) != 1 || b.topics[0] != OrderEventsTopic {
++		t.Fatalf("published %v %v", b.topics, b.payloads)
++	}
++	p := b.payloads[0]
++	if !strings.Contains(p, `"orderId":"`+id+`"`) || !strings.Contains(p, `"customerId":"c1"`) || strings.Contains(p, "Erika") || strings.Contains(p, "example.org") {
++		t.Fatalf("payload %s", p)
++	}
++	if ev := st.PendingOutbox(); len(ev) != 0 {
++		t.Fatalf("pending %v", ev)
++	}
++}
++
++func TestCancelOrderTwiceConflicts(t *testing.T) {
++	h, st, id := placeForCancel(t)
++	for i, want := range []int{http.StatusOK, http.StatusConflict} {
++		rec := httptest.NewRecorder()
++		h.ServeHTTP(rec, httptest.NewRequest("POST", "/orders/"+id+"/cancel", nil))
++		if rec.Code != want {
++			t.Fatalf("call %d: %d", i, rec.Code)
++		}
++	}
++	if n := len(st.PendingOutbox()); n != 1 {
++		t.Fatalf("want 1 event, got %d", n)
++	}
++}
++
++func TestCancelUnknownOrder(t *testing.T) {
++	h, st, _ := placeForCancel(t)
++	rec := httptest.NewRecorder()
++	h.ServeHTTP(rec, httptest.NewRequest("POST", "/orders/nope/cancel", nil))
++	if rec.Code != http.StatusNotFound || len(st.PendingOutbox()) != 0 {
++		t.Fatalf("%d", rec.Code)
++	}
++}
+diff --git a/internal/ids/ids.go b/internal/ids/ids.go
+index ad74889..7521972 100644
+--- a/internal/ids/ids.go
++++ b/internal/ids/ids.go
+@@ -2,8 +2,11 @@
+ package ids
+ 
+ import (
++	"crypto/rand"
++	"math/big"
+ 	"strconv"
+ 	"sync/atomic"
++	"time"
+ )
+ 
+ var counter atomic.Int64
+@@ -12,3 +15,27 @@ var counter atomic.Int64
+ func NewOrderID() string {
+ 	return strconv.FormatInt(1000+counter.Add(1), 10)
+ }
++
++const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
++
++// NewULID returns a time-sortable identifier (ADR-0012): a 48-bit millisecond
++// timestamp followed by 80 random bits, Crockford base32, 26 characters.
++func NewULID(now time.Time) string {
++	var b [16]byte
++	ms := uint64(now.UnixMilli())
++	for i := 0; i < 6; i++ {
++		b[i] = byte(ms >> (8 * (5 - i)))
++	}
++	if _, err := rand.Read(b[6:]); err != nil {
++		panic(err)
++	}
++	// 128 bits -> 26 groups of 5 bits (the first group carries only 3 bits).
++	out := make([]byte, 26)
++	acc := new(big.Int).SetBytes(b[:])
++	mask := big.NewInt(31)
++	for i := 25; i >= 0; i-- {
++		out[i] = crockford[new(big.Int).And(acc, mask).Int64()]
++		acc.Rsh(acc, 5)
++	}
++	return string(out)
++}
+diff --git a/internal/ids/ids_test.go b/internal/ids/ids_test.go
+new file mode 100644
+index 0000000..158544a
+--- /dev/null
++++ b/internal/ids/ids_test.go
+@@ -0,0 +1,18 @@
++package ids
++
++import (
++	"strings"
++	"testing"
++	"time"
++)
++
++func TestNewULID(t *testing.T) {
++	a := NewULID(time.UnixMilli(1_700_000_000_000))
++	b := NewULID(time.UnixMilli(1_700_000_000_001))
++	if len(a) != 26 || strings.Trim(a, crockford) != "" {
++		t.Fatalf("bad ULID %q", a)
++	}
++	if a[:10] >= b[:10] {
++		t.Fatalf("not time-sortable: %s %s", a, b)
++	}
++}

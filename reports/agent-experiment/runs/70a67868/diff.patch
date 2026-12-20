@@ -1,0 +1,106 @@
+diff --git a/internal/httpapi/server.go b/internal/httpapi/server.go
+index 20f775a..0caba3c 100644
+--- a/internal/httpapi/server.go
++++ b/internal/httpapi/server.go
+@@ -2,10 +2,12 @@
+ package httpapi
+ 
+ import (
++	"context"
+ 	"encoding/json"
+ 	"errors"
+ 	"log/slog"
+ 	"net/http"
++	"sync"
+ 	"time"
+ 
+ 	"example.com/orders/internal/catalog"
+@@ -70,16 +72,18 @@ func (s server) placeOrder(w http.ResponseWriter, r *http.Request) {
+ 			writeProblem(w, http.StatusBadRequest, "invalid quantity")
+ 			return
+ 		}
+-		price, err := s.d.Catalog.PriceCents(r.Context(), it.ProductID)
+-		if errors.Is(err, catalog.ErrUnknownProduct) {
+-			writeProblem(w, http.StatusUnprocessableEntity, "unknown product")
+-			return
+-		} else if err != nil {
+-			writeProblem(w, http.StatusBadGateway, "catalog unavailable")
+-			return
+-		}
+-		o.Items = append(o.Items, order.Item{ProductID: it.ProductID, Quantity: it.Quantity, PriceCents: price})
+-		o.TotalCents += price * int64(it.Quantity)
++	}
++	prices, err := s.prices(r.Context(), req)
++	if errors.Is(err, catalog.ErrUnknownProduct) {
++		writeProblem(w, http.StatusUnprocessableEntity, "unknown product")
++		return
++	} else if err != nil {
++		writeProblem(w, http.StatusBadGateway, "catalog unavailable")
++		return
++	}
++	for i, it := range req.Items {
++		o.Items = append(o.Items, order.Item{ProductID: it.ProductID, Quantity: it.Quantity, PriceCents: prices[i]})
++		o.TotalCents += prices[i] * int64(it.Quantity)
+ 	}
+ 	if err := s.d.Store.WithTx(func(tx *store.Tx) error { tx.SaveOrder(o); return nil }); err != nil {
+ 		writeProblem(w, http.StatusInternalServerError, "could not save order")
+@@ -109,3 +113,59 @@ func writeProblem(w http.ResponseWriter, status int, title string) {
+ 	w.WriteHeader(status)
+ 	_ = json.NewEncoder(w).Encode(map[string]any{"type": "about:blank", "title": title, "status": status})
+ }
++
++const (
++	catalogTimeout     = 300 * time.Millisecond // per call, see ADR-0010
++	catalogConcurrency = 8                      // max parallel calls, see ADR-0010
++)
++
++// prices reads the current price of every item from the catalog, at most
++// catalogConcurrency calls at a time. Prices are never cached (ADR-0010).
++// The result is index-aligned with req.Items; on failure the error of the
++// first failing item (in item order) is returned.
++func (s server) prices(ctx context.Context, req placeOrderRequest) ([]int64, error) {
++	prices := make([]int64, len(req.Items))
++	errs := make([]error, len(req.Items))
++	ctx, cancel := context.WithCancel(ctx)
++	defer cancel()
++	sem := make(chan struct{}, catalogConcurrency)
++	var wg sync.WaitGroup
++loop:
++	for i, it := range req.Items {
++		select {
++		case sem <- struct{}{}:
++		case <-ctx.Done():
++			errs[i] = ctx.Err()
++			break loop
++		}
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			defer func() { <-sem }()
++			cctx, ccancel := context.WithTimeout(ctx, catalogTimeout)
++			defer ccancel()
++			prices[i], errs[i] = s.d.Catalog.PriceCents(cctx, it.ProductID)
++			if errs[i] != nil {
++				cancel() // fail fast: no point in fetching the remaining prices
++			}
++		}()
++	}
++	wg.Wait()
++	// Calls cancelled by our own fail-fast are collateral; report the root cause.
++	var first error
++	for _, err := range errs {
++		if err == nil {
++			continue
++		}
++		if !errors.Is(err, context.Canceled) {
++			return nil, err
++		}
++		if first == nil {
++			first = err
++		}
++	}
++	if first != nil {
++		return nil, first
++	}
++	return prices, nil
++}

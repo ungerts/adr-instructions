@@ -1,0 +1,86 @@
+diff --git a/internal/ids/ids.go b/internal/ids/ids.go
+index ad74889..44321ee 100644
+--- a/internal/ids/ids.go
++++ b/internal/ids/ids.go
+@@ -2,13 +2,42 @@
+ package ids
+ 
+ import (
+-	"strconv"
+-	"sync/atomic"
++	"crypto/rand"
++	"time"
+ )
+ 
+-var counter atomic.Int64
++// crockford is the Crockford base32 alphabet used by ULIDs.
++const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+ 
+-// NewOrderID returns the next order ID.
++// NewOrderID returns a new ULID (ADR-0012): 26 Crockford base32 characters
++// made of a 48-bit millisecond timestamp followed by 80 random bits.
+ func NewOrderID() string {
+-	return strconv.FormatInt(1000+counter.Add(1), 10)
++	var b [16]byte
++	ms := uint64(time.Now().UnixMilli())
++	for i := 0; i < 6; i++ {
++		b[i] = byte(ms >> (8 * (5 - i)))
++	}
++	if _, err := rand.Read(b[6:]); err != nil {
++		panic("ids: crypto/rand failed: " + err.Error())
++	}
++
++	// Encode 128 bits as 26 base32 characters (2 leading padding bits).
++	var out [26]byte
++	var acc uint
++	var bits int
++	idx := 25
++	for i := 15; i >= 0; i-- {
++		acc |= uint(b[i]) << bits
++		bits += 8
++		for bits >= 5 {
++			out[idx] = crockford[acc&31]
++			idx--
++			acc >>= 5
++			bits -= 5
++		}
++	}
++	if bits > 0 {
++		out[idx] = crockford[acc&31]
++	}
++	return string(out[:])
+ }
+diff --git a/internal/ids/ids_test.go b/internal/ids/ids_test.go
+new file mode 100644
+index 0000000..39d1e40
+--- /dev/null
++++ b/internal/ids/ids_test.go
+@@ -0,0 +1,28 @@
++package ids
++
++import (
++	"strings"
++	"testing"
++)
++
++func TestNewOrderID(t *testing.T) {
++	seen := map[string]bool{}
++	for i := 0; i < 1000; i++ {
++		id := NewOrderID()
++		if len(id) != 26 {
++			t.Fatalf("len(%q) = %d, want 26", id, len(id))
++		}
++		for _, c := range id {
++			if !strings.ContainsRune(crockford, c) {
++				t.Fatalf("%q contains invalid character %q", id, c)
++			}
++		}
++		if id[0] > '7' {
++			t.Fatalf("%q overflows 128 bits", id)
++		}
++		if seen[id] {
++			t.Fatalf("duplicate id %q", id)
++		}
++		seen[id] = true
++	}
++}
