@@ -23,7 +23,8 @@ import (
 //   - empty-decision-outcome (warning): included ADR whose Decision Outcome,
 //     Consequences and Confirmation are all empty.
 //   - the findings recorded by Parse (relative-link, heading-level-conflict,
-//     misplaced-subsection, missing-chosen-option), for included ADRs.
+//     misplaced-subsection, unknown-section, missing-chosen-option), for
+//     included ADRs.
 //
 // Collection (all parsed ADRs, regardless of status):
 //   - duplicate-identifier (warning): several files share the leading digits

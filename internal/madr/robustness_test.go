@@ -59,7 +59,7 @@ func TestStatusOutsideFrontmatterIsReported(t *testing.T) {
 		{"section", "# T\n\n## Status\n\nDeprecated\n\n" + outcome, []string{"5 status-outside-frontmatter"}},
 		{"accepted in the body", "# T\n\n* Status: accepted\n\n" + outcome, nil},
 		{"frontmatter status wins", "---\nstatus: accepted\n---\n# T\n\n* Status: rejected\n\n" + outcome, nil},
-		{"status in a later section", "# T\n\n## Context\n\n* Status: rejected\n\n" + outcome, nil},
+		{"status in a later section", "# T\n\n## Context and Problem Statement\n\n* Status: rejected\n\n" + outcome, nil},
 		{"status in code", "# T\n\n```\nStatus: rejected\n```\n\n" + outcome, nil},
 	}
 	for _, tt := range tests {

@@ -337,16 +337,18 @@ func TestParseContentFindings(t *testing.T) {
 		got = append(got, fmt.Sprintf("%d %s", f.Line, f.Code))
 	}
 	want := []string{
+		"3 unknown-section",
 		"9 relative-link",
 		"11 heading-level-conflict",
 		"13 relative-link",
 		"17 relative-link",
+		"23 unknown-section",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("findings %q, want %q\n%v", got, want, adr.Findings)
 	}
 	for _, f := range adr.Findings {
-		if f.Severity != Warning || f.Source != "docs/decisions/0001.md" {
+		if (f.Severity != Warning) != (f.Code == "unknown-section") || f.Source != "docs/decisions/0001.md" {
 			t.Errorf("unexpected finding %+v", f)
 		}
 	}
@@ -514,6 +516,52 @@ func TestParseUnknownSubsections(t *testing.T) {
 	adr, _ = Parse("x.md", []byte("# T\n\n## Decision Outcome\n\n### A\n\na\n"), Options{Subsections: SubsectionsInclude})
 	if adr.Decision != "##### A\n\na" {
 		t.Errorf("without lead: %q", adr.Decision)
+	}
+}
+
+func TestParseUnknownSections(t *testing.T) {
+	const outcome = "## Decision Outcome\n\nChosen option: x.\n\n"
+	tests := []struct {
+		name, doc string
+		opts      Options
+		want      []string
+	}{
+		{"option at the wrong level", "# T\n\n" + outcome + "## Pros and Cons of the Options\n\n### A\n\na\n\n## B\n\nb\n", Options{}, []string{"13 info"}},
+		{"before Decision Outcome", "# T\n\n## Notes\n\nn\n\n" + outcome, Options{}, []string{"3 info"}},
+		{"line counts frontmatter", "---\nstatus: accepted\n---\n# T\n\n## Notes\n\nn\n\n" + outcome, Options{}, []string{"6 info"}},
+		{"only nested headings", "# T\n\n" + outcome + "## Notes\n\n### A\n", Options{}, []string{"7 info"}},
+		{"setext", "# T\n\n" + outcome + "Notes\n---\n\nn\n", Options{}, []string{"7 info"}},
+		{"each occurrence", "# T\n\n" + outcome + "## N\n\nn\n\n## N\n\nn\n", Options{}, []string{"7 info", "11 info"}},
+		{"empty", "# T\n\n" + outcome + "## Notes\n\n## More Information\n\nm\n", Options{}, nil},
+		{"recognised and duplicated", "# T\n\n" + outcome + "## Patterns\n\np\n\n## patterns\n\np\n", Options{}, nil},
+		{"in code block", "# T\n\n" + outcome + "```\n## Notes\n\nn\n```\n", Options{}, nil},
+		{"configured name", "# T\n\n" + outcome + "## Links\n\nl\n",
+			Options{Additional: map[SectionID][]string{SectionMoreInformation: {"Links"}}}, nil},
+		{"replaced default name", "# T\n\n" + outcome + "## More Information\n\nm\n",
+			Options{Additional: map[SectionID][]string{SectionMoreInformation: {"Links"}}}, []string{"7 info"}},
+		{"misplaced subsections", "# T\n\n" + outcome + "## Consequences\n\nc\n\n## Positive Consequences\n\np\n\n## Confirmation\n\nf\n", Options{}, nil},
+		{"status section", "# T\n\n## Status\n\naccepted\n\n" + outcome, Options{}, nil},
+		{"status after Decision Outcome", "# T\n\n" + outcome + "## Status\n\naccepted\n", Options{}, []string{"7 info"}},
+	}
+	for _, tt := range tests {
+		adr, diags := Parse("x.md", []byte(tt.doc), tt.opts)
+		if HasErrors(diags) {
+			t.Fatalf("%s: %v", tt.name, diags)
+		}
+		if got := findingCodes(adr, "unknown-section"); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
+		}
+	}
+
+	adr := mustParse(t, "# T\n\n"+outcome+"## *My* Notes\n\nn\n")
+	if f := adr.Findings; len(f) != 1 || f[0].Message != "'## *My* Notes' is not a recognised section; its content is not included in any view (correct the heading or its level, or add the name to a section under sections in the configuration)" {
+		t.Errorf("message: %v", f)
+	}
+
+	// Excluded ADRs are not reported.
+	adr = mustParse(t, "---\nstatus: rejected\n---\n# T\n\n"+outcome+"## Notes\n\nn\n")
+	if got := Validate([]ADR{adr}, Policy{}); len(got) != 0 {
+		t.Errorf("excluded ADR: %v", got)
 	}
 }
 

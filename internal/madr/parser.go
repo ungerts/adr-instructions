@@ -91,7 +91,8 @@ func Parse(source string, content []byte, opts Options) (ADR, []Diagnostic) {
 // Outcome names is never an additional section, and a default additional name
 // that equals a name of Consequences or Confirmation is ignored. A section
 // that occurs more than once is recorded and reported by CheckSelection only
-// when it is selected. Unknown sections are ignored.
+// when it is selected. Unknown H2 sections with content are left out and
+// recorded as info (unknown-section).
 func ParseDocument(source string, content []byte, opts Options) (Document, []Diagnostic) {
 	doc := Document{ADR: ADR{Source: source}}
 	adr := &doc.ADR
@@ -259,11 +260,20 @@ func ParseDocument(source string, content []byte, opts Options) (Document, []Dia
 		if h.level != 2 || matchesName(h.plain, decisionNames) {
 			continue
 		}
+		end := len(lines)
+		if j := indexOf(headings, i+1, len(headings), func(h heading) bool { return h.level <= 2 }); j >= 0 {
+			end = headings[j].first
+		}
+		// Core names are reported as misplaced-subsection, and a Status section
+		// before Decision Outcome is handled by ignoredStatus.
+		known := matchesName(h.plain, coreNames) || matchesName(h.plain, partNames) ||
+			i > titleIndex && i < di && normalizeHeading(h.plain) == "status"
 		for _, id := range AdditionalSectionIDs() {
 			names, explicit := opts.additionalNames(id)
 			if !matchesName(h.plain, names) || (!explicit && matchesName(h.plain, coreNames)) {
 				continue
 			}
+			known = true
 			if _, dup := doc.Sections[id]; dup {
 				if _, recorded := doc.duplicates[id]; !recorded {
 					if doc.duplicates == nil {
@@ -273,10 +283,6 @@ func ParseDocument(source string, content []byte, opts Options) (Document, []Dia
 				}
 				break
 			}
-			end := len(lines)
-			if j := indexOf(headings, i+1, len(headings), func(h heading) bool { return h.level <= 2 }); j >= 0 {
-				end = headings[j].first
-			}
 			r := lineRange{id, h.last + 1, end}
 			ranges = append(ranges, r)
 			if doc.Sections == nil {
@@ -284,6 +290,12 @@ func ParseDocument(source string, content []byte, opts Options) (Document, []Dia
 			}
 			doc.Sections[id] = slice(lines, r.start, r.end)
 			break
+		}
+		if !known && slice(lines, h.last+1, end) != "" {
+			doc.structural = append(doc.structural, Diagnostic{Code: "unknown-section", Severity: Info, Source: source,
+				Line: docLine(h.first),
+				Message: fmt.Sprintf("'## %s' is not a recognised section; its content is not included in any view (correct the heading or its level, or add the name to a section under sections in the configuration)",
+					h.raw)})
 		}
 	}
 

@@ -372,7 +372,7 @@ Outcome are ignored by default and reported (`unknown-subsection`); see
 below. [Views](#views) can select the standard sections and optional
 extension sections (`## Patterns`, `## Anti-Patterns`, `## Constraints`,
 `## Agent Guidance`, `## Implementation References`); unknown sections are
-always ignored.
+never projected, but reported (`unknown-section`).
 
 Parsing rules:
 
@@ -431,6 +431,13 @@ Parsing rules:
   `sections.decisionOutcomeSubsections: include`, unknown subsections are
   appended to the decision in document order, each under a generated `#####`
   heading with its original heading text.
+- Any other H2 section with content is an **unknown section**. No view contains
+  it, so it is reported as `unknown-section` info, whatever the view. Typical
+  causes are a variant name such as `## Links`, which can be added to `sections`,
+  and an option under Pros and Cons of the Options that starts with `##` instead
+  of `###` and therefore ends that section. Names of Consequences, its parts and
+  Confirmation are reported as `misplaced-subsection` instead, and a `## Status`
+  section before Decision Outcome is covered by [Status handling](#status-handling).
 - Generated `#####` headings are the only text the tool adds to a section;
   the heading text and all content are copied verbatim.
 - If the first paragraph of Decision Outcome does not start with a
@@ -629,6 +636,7 @@ text.
 | `status-outside-frontmatter` | warning | included ADR without status states one other than `accepted` in its text, where it is ignored |
 | `misplaced-subsection` | warning | included ADR has a `Consequences`, consequence-part or `Confirmation` heading that is not a `###` inside Decision Outcome |
 | `unknown-subsection` | warning | included ADR has a `###` subsection of Decision Outcome that is neither Consequences, a consequence part nor Confirmation, and `sections.decisionOutcomeSubsections` is `ignore`; its content is not projected |
+| `unknown-section` | info | included ADR has an H2 section with content that is not recognised, for example a misspelled one or an option heading at the wrong level; no view contains its content |
 | `unknown-field` | warning | included YADR has a field that is not recognised, for example a misspelled one; its content is not projected |
 | `unknown-status` | warning | unrecognised status, excluded |
 | `contradictory-status` | warning | included ADR whose accepted status also says superseded, deprecated or rejected |
@@ -858,7 +866,7 @@ interpretation. Every other section is an optional H2 section whose content
 extends to the next H1 or H2 heading; nested headings, code blocks, tables,
 lists and links are preserved. Headings inside code blocks, block quotes,
 lists or HTML blocks are never section boundaries. Unknown sections are
-ignored.
+not projected, but reported as `unknown-section` info.
 
 The **extension sections** are an optional convention of this tool, not part
 of the [MADR specification](https://adr.github.io/madr/). Existing MADR
@@ -1724,7 +1732,7 @@ first two and the status-line and empty-collection differences):
 | Empty collection | header only | header plus "No architecture decisions are currently included." |
 | Default excludes | none | index, README and template files (see [Configuration](#configuration)) |
 | No ADRs | `failOnNoAdrs=false` skips generation | error, or instructions saying that no decisions are included with `--allow-empty` |
-| Extra | — | JSON output, stdin/stdout modes, `extract`, `validate`, marker-injection and symlink checks, more targets, metadata, configurable section names, MADR 2.x consequence parts and optional unknown Decision Outcome subsections, `misplaced-subsection`, `unknown-subsection` and `missing-chosen-option` diagnostics |
+| Extra | — | JSON output, stdin/stdout modes, `extract`, `validate`, marker-injection and symlink checks, more targets, metadata, configurable section names, MADR 2.x consequence parts and optional unknown Decision Outcome subsections, `misplaced-subsection`, `unknown-subsection`, `unknown-section` and `missing-chosen-option` diagnostics |
 
 The plugin does not know MADR 2.x consequence parts. With `--compat maven`
 they are not recognised unless `sections.consequenceParts` is configured
