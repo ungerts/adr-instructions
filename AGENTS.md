@@ -4,19 +4,21 @@
 deterministic instruction files for coding agents. ADRs are the source of
 truth; generated instructions are context, not proof of compliance.
 
-`README.md` is the authoritative behavior contract; read the section for the
-area you change. This repository has no ADRs of its own: those in `testdata/`
-and `docs/examples/` are fixtures and examples, never policy for this codebase.
+The documents in `docs/guides`, `docs/reference` and `docs/concepts` are the
+authoritative behavior contract; `docs/README.md` is the index. Read the document
+for the area you change. `README.md` is an overview that links to them. This
+repository has no ADRs of its own: those in `testdata/` and `docs/examples/` are
+fixtures and examples, never policy for this codebase.
 
 ## Invariants
 
 - Copy selected ADR content verbatim, sliced from the source by line range.
   Never re-render, summarize, translate, infer, rewrite links, or shift heading
   levels; report such problems as diagnostics instead.
-- YADR values are copied as decoded by YAML; add only the structure README
-  "Supported YADR format" lists.
-- Limit normalization to what README "Supported MADR format" and "Supported
-  YADR format" list.
+- YADR values are copied as decoded by YAML; add only the structure that
+  "Supported YADR format" in `docs/reference/input-formats.md` lists.
+- Limit normalization to what "Supported MADR format" and "Supported YADR
+  format" in `docs/reference/input-formats.md` list.
 - Keep output identical for identical input: no timestamps, absolute paths,
   environment- or locale-dependent text, or map iteration order.
 - Add no network access, telemetry, or language model use.
@@ -55,9 +57,12 @@ and `docs/examples/` are fixtures and examples, never policy for this codebase.
 ## Changes
 
 - Do not change a documented contract unless the task calls for it. If code,
-  tests, and README disagree, report the conflict instead of choosing a side.
-- When observable behavior changes, update `README.md` (including its
-  diagnostic, flag, and configuration tables) and the Cobra help text.
+  tests, and documentation disagree, report the conflict instead of choosing a
+  side.
+- When observable behavior changes, update the document in `docs/` that covers it
+  (including the diagnostic, flag, and configuration tables), `README.md` if its
+  overview is affected, and the Cobra help text. Keep each contract in one
+  document and link to it from others.
 - Do not edit `testdata/reference`: it is copied unmodified from the Maven
   plugin (see its `NOTICE.md`). The same holds for `testdata/yadr/upstream`.
 

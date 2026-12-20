@@ -51,7 +51,7 @@ func decisionBlocks(t *testing.T, s string) string {
 // TestReferenceRenderedDecisionsMatch verifies that, for the reference
 // fixtures, the rendered decision blocks are byte-identical to the plugin's
 // expected output. The header differs deliberately (generated-marker text and
-// one reworded sentence); see the README section on compatibility.
+// one reworded sentence); see docs/concepts/maven-compatibility.md.
 func TestReferenceRenderedDecisionsMatch(t *testing.T) {
 	for _, name := range []string{"github-copilot-default", "claude-default", "agents-md-default"} {
 		t.Run(name, func(t *testing.T) {

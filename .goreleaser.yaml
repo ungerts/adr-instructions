@@ -36,6 +36,14 @@ archives:
     files:
       - LICENSE
       - README.md
+      # Everything that README.md and the documentation link to
+      - CONTRIBUTING.md
+      - AGENTS.md
+      - docs/README.md
+      - docs/**/*
+      - skills/**/*
+      - testdata/reference/NOTICE.md
+      - testdata/yadr/upstream/NOTICE.md
 
 checksum:
   name_template: checksums.txt

@@ -93,8 +93,9 @@ darunter beschreibt, wie.
     betreffen. Template- und Stilregeln bleiben bei madrlint.
     **[erledigt]** `misplaced-subsection` (Warnung, nach MADR07) und
     `missing-chosen-option` (Info, nach MADR03, Präfixe über
-    `sections.chosenOption` konfigurierbar). Das README enthält eine
-    Zuordnungstabelle und einen madrlint-Schritt im CI-Beispiel.
+    `sections.chosenOption` konfigurierbar). Die Zuordnungstabelle
+    steht in `docs/reference/diagnostics.md`, der madrlint-Schritt im
+    CI-Beispiel in `docs/guides/ci-cd.md`.
 
 ## Bewusst nicht vorgeschlagen
 
